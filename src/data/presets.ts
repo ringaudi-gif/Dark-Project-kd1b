@@ -1,4 +1,4 @@
-import { FirmwareInfo, KeyboardProfile, MacroDefinition } from '../types/keyboard';
+import { AutoSwitchRule, KeyboardProfile, MacroDefinition } from '../types/keyboard';
 import { KD1B_KEYS } from './kd1bLayout';
 
 function buildDefaultFnLayer() {
@@ -59,7 +59,8 @@ const DEFAULT_CUSTOM_SLOTS: Record<1 | 2 | 3, Record<string, string>> = {
 export const INITIAL_PROFILES: KeyboardProfile[] = [
   {
     id: 'profile-main',
-    name: 'Основной (Brown)',
+    slotIndex: 0,
+    name: 'Профиль 1 · Основной',
     layers: {
       base: {},
       fn: buildDefaultFnLayer(),
@@ -72,6 +73,7 @@ export const INITIAL_PROFILES: KeyboardProfile[] = [
       mode: 'wave',
       primaryColor: '#E11D48',
       secondaryColor: '#F97316',
+      paletteColors: ['#E11D48', '#F97316'],
       brightness: 85,
       speed: 55,
       paused: false,
@@ -81,6 +83,9 @@ export const INITIAL_PROFILES: KeyboardProfile[] = [
       customSlots: DEFAULT_CUSTOM_SLOTS,
       sideLedEnabled: true,
       sleepMinutes: 5,
+      reactiveOverlay: 'flash',
+      reactiveColor: '#FFFFFF',
+      reactiveDecayMs: 550,
     },
     hardware: {
       pollingRate: 1000,
@@ -89,15 +94,18 @@ export const INITIAL_PROFILES: KeyboardProfile[] = [
       winKeyLocked: false,
       nkroEnabled: true,
       swapCapsFn: false,
+      socdEnabled: false,
+      gameModeLockedKeys: ['lwin', 'menu'],
       gamingDisableAltTab: true,
       gamingDisableAltF4: false,
       showRuLegends: true,
     },
-    updatedAt: '2026-12-24T03:00:00Z',
+    updatedAt: '2026-12-26T00:00:00Z',
   },
   {
     id: 'profile-fps',
-    name: 'FPS / Шутеры',
+    slotIndex: 1,
+    name: 'Профиль 2 · Шутеры',
     layers: {
       base: {
         lwin: { category: 'disabled', code: 'NONE', label: 'Отключена' },
@@ -112,6 +120,7 @@ export const INITIAL_PROFILES: KeyboardProfile[] = [
       mode: 'custom',
       primaryColor: '#E11D48',
       secondaryColor: '#10B981',
+      paletteColors: ['#E11D48', '#10B981'],
       brightness: 95,
       speed: 70,
       paused: false,
@@ -121,6 +130,9 @@ export const INITIAL_PROFILES: KeyboardProfile[] = [
       customSlots: DEFAULT_CUSTOM_SLOTS,
       sideLedEnabled: true,
       sleepMinutes: 15,
+      reactiveOverlay: 'ripple',
+      reactiveColor: '#F59E0B',
+      reactiveDecayMs: 650,
     },
     hardware: {
       pollingRate: 1000,
@@ -129,15 +141,18 @@ export const INITIAL_PROFILES: KeyboardProfile[] = [
       winKeyLocked: true,
       nkroEnabled: true,
       swapCapsFn: false,
+      socdEnabled: true,
+      gameModeLockedKeys: ['lwin', 'menu', 'caps'],
       gamingDisableAltTab: true,
       gamingDisableAltF4: true,
       showRuLegends: false,
     },
-    updatedAt: '2026-12-24T03:00:00Z',
+    updatedAt: '2026-12-26T00:00:00Z',
   },
   {
     id: 'profile-work',
-    name: 'Работа и Numpad',
+    slotIndex: 2,
+    name: 'Профиль 3 · Код и Numpad',
     layers: {
       base: {
         caps: { category: 'layer', code: 'MO_FN', label: 'Удерживать Fn' },
@@ -152,11 +167,12 @@ export const INITIAL_PROFILES: KeyboardProfile[] = [
       gaming: {},
     },
     lighting: {
-      mode: 'static',
-      primaryColor: '#F1F5F9',
-      secondaryColor: '#64748B',
-      brightness: 60,
-      speed: 40,
+      mode: 'prism_flow',
+      primaryColor: '#0EA5E9',
+      secondaryColor: '#8B5CF6',
+      paletteColors: ['#10B981', '#06B6D4', '#3B82F6', '#8B5CF6'],
+      brightness: 70,
+      speed: 45,
       paused: false,
       direction: 'ltr',
       perKeyColors: { ...DEFAULT_CUSTOM_SLOTS[3] },
@@ -164,6 +180,9 @@ export const INITIAL_PROFILES: KeyboardProfile[] = [
       customSlots: DEFAULT_CUSTOM_SLOTS,
       sideLedEnabled: false,
       sleepMinutes: 5,
+      reactiveOverlay: 'crosshair',
+      reactiveColor: '#38BDF8',
+      reactiveDecayMs: 450,
     },
     hardware: {
       pollingRate: 1000,
@@ -172,11 +191,83 @@ export const INITIAL_PROFILES: KeyboardProfile[] = [
       winKeyLocked: false,
       nkroEnabled: true,
       swapCapsFn: true,
+      socdEnabled: false,
+      gameModeLockedKeys: ['lwin'],
       gamingDisableAltTab: false,
       gamingDisableAltF4: false,
       showRuLegends: true,
     },
-    updatedAt: '2026-12-24T03:00:00Z',
+    updatedAt: '2026-12-26T00:00:00Z',
+  },
+  {
+    id: 'profile-media',
+    slotIndex: 3,
+    name: 'Профиль 4 · LIGHTSYNC Аудио',
+    layers: {
+      base: {
+        f9: { category: 'media', code: 'MEDIA_PREV', label: 'Пред. трек' },
+        f10: { category: 'media', code: 'MEDIA_PLAY', label: 'Пауза / Плей' },
+        f11: { category: 'media', code: 'MEDIA_NEXT', label: 'След. трек' },
+      },
+      fn: buildDefaultFnLayer(),
+      gaming: {},
+    },
+    lighting: {
+      mode: 'audio',
+      primaryColor: '#E11D48',
+      secondaryColor: '#06B6D4',
+      paletteColors: ['#E11D48', '#F59E0B', '#06B6D4'],
+      brightness: 85,
+      speed: 65,
+      paused: false,
+      direction: 'ltr',
+      perKeyColors: { ...DEFAULT_CUSTOM_SLOTS[1] },
+      customSlot: 1,
+      customSlots: DEFAULT_CUSTOM_SLOTS,
+      sideLedEnabled: true,
+      sleepMinutes: 1,
+      reactiveOverlay: 'none',
+      reactiveColor: '#FFFFFF',
+      reactiveDecayMs: 500,
+    },
+    hardware: {
+      pollingRate: 500,
+      debounceMs: 6,
+      switchType: 'red',
+      winKeyLocked: false,
+      nkroEnabled: true,
+      swapCapsFn: false,
+      socdEnabled: false,
+      gameModeLockedKeys: ['lwin'],
+      gamingDisableAltTab: false,
+      gamingDisableAltF4: false,
+      showRuLegends: true,
+    },
+    updatedAt: '2026-12-26T00:00:00Z',
+  },
+];
+
+export const INITIAL_AUTO_SWITCH_RULES: AutoSwitchRule[] = [
+  {
+    id: 'rule-cs2',
+    appName: 'Counter-Strike 2',
+    processMatch: 'cs2',
+    profileId: 'profile-fps',
+    enabled: true,
+  },
+  {
+    id: 'rule-vscode',
+    appName: 'VS Code / Zed',
+    processMatch: 'code',
+    profileId: 'profile-work',
+    enabled: true,
+  },
+  {
+    id: 'rule-obs',
+    appName: 'Spotify / VLC',
+    processMatch: 'vlc',
+    profileId: 'profile-media',
+    enabled: false,
   },
 ];
 
@@ -228,28 +319,28 @@ export const INITIAL_MACROS: MacroDefinition[] = [
   },
 ];
 
-export const KD1B_FIRMWARE: FirmwareInfo = {
-  currentVersion: '1.4.2',
-  latestVersion: '1.5.0',
-  bootloaderVersion: 'BL-2.1',
-  mcuName: 'SONiX SN32F248B',
-  releaseDate: '18.12.2026',
-  changelog: [
-    'Снижена задержка опроса USB 1000 Гц до стабильных 1.0 мс при активных эффектах Ripple RGB.',
-    'Улучшена калибровка оптических свитчей Gateron (Brown / Blue / Red / Yellow / Silver).',
-    'Исправлено сохранение 3 пользовательских эффектов (Fn + F10/F11/F12) в памяти клавиатуры.',
-    'Добавлена плавная регулировка 21 уровня яркости (Fn + «+» / «-») и 10 уровней скорости (Fn + ↑ / ↓).',
-  ],
-};
-
+// 36 color swatches from layout_data.py
 export const COLOR_SWATCHES = [
-  '#E11D48',
-  '#F97316',
-  '#F59E0B',
-  '#10B981',
-  '#06B6D4',
-  '#3B82F6',
-  '#8B5CF6',
-  '#EC4899',
-  '#FFFFFF',
+  '#E11D48', '#FF2A5F', '#F43F5E', '#FB7185', '#FDA4AF', '#FFE4E6',
+  '#F97316', '#FB923C', '#FDBA74', '#F59E0B', '#FBBF24', '#FEF08A',
+  '#84CC16', '#A3E635', '#10B981', '#34D399', '#14B8A6', '#5EEAD4',
+  '#06B6D4', '#22D3EE', '#0EA5E9', '#38BDF8', '#3B82F6', '#60A5FA',
+  '#6366F1', '#818CF8', '#8B5CF6', '#A78BFA', '#A855F7', '#C084FC',
+  '#D946EF', '#E879F9', '#EC4899', '#F472B6', '#FFFFFF', '#F1F5F9',
+];
+
+// 12 Multi-color gradient schemes (2-6 colors) from layout_data.py
+export const MULTI_COLOR_SCHEMES: { name: string; colors: string[] }[] = [
+  { name: 'Blood Red', colors: ['#E11D48', '#7F1D1D'] },
+  { name: 'Cyberpunk', colors: ['#EC4899', '#06B6D4'] },
+  { name: 'Neon Sunset', colors: ['#F43F5E', '#F59E0B', '#8B5CF6'] },
+  { name: 'Toxic Venom', colors: ['#10B981', '#84CC16', '#064E3B'] },
+  { name: 'Royal Gold', colors: ['#F59E0B', '#FDE047', '#78350F'] },
+  { name: 'Hyper Beast', colors: ['#06B6D4', '#EC4899', '#F59E0B', '#10B981'] },
+  { name: 'Miami Vice', colors: ['#FF2A85', '#FF7B54', '#00F5D4', '#7B2CBF'] },
+  { name: 'Aurora 4X', colors: ['#10B981', '#06B6D4', '#3B82F6', '#8B5CF6'] },
+  { name: 'Retrowave 84', colors: ['#F72585', '#7209B7', '#3A0CA3', '#4361EE', '#4CC9F0'] },
+  { name: 'Inferno 5X', colors: ['#450A0A', '#DC2626', '#F97316', '#FACC15', '#FEF08A'] },
+  { name: 'Prism 6X', colors: ['#EF4444', '#F97316', '#EAB308', '#10B981', '#3B82F6', '#A855F7'] },
+  { name: 'Galaxy 6X', colors: ['#1E1B4B', '#4C1D95', '#9D174D', '#EC4899', '#38BDF8', '#E0F2FE'] },
 ];

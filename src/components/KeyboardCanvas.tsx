@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Flame, Lock } from 'lucide-react';
 import { KD1B_KEYS, SWITCH_CATALOG } from '../data/kd1bLayout';
 import {
   ActiveRipple,
@@ -17,19 +18,27 @@ interface KeyboardCanvasProps {
   onChangeLayer: (layer: LayerId) => void;
   selectedKeyId: string;
   onSelectKey: (keyId: string) => void;
+  onResetKey: (keyId: string) => void;
   layerBindings: Record<LayerId, Record<string, KeyAction>>;
   lighting: LightingConfig;
   hardware: HardwareSettings;
+  onToggleGameModeLock: (keyId: string) => void;
   pressedKeys: Set<string>;
   lastPressedAt: Record<string, number>;
   ripples: ActiveRipple[];
   onTriggerVirtualPress: (key: KD1BKeyDef) => void;
   keyTesterEnabled: boolean;
   onToggleKeyTester: () => void;
+  heatmapEnabled: boolean;
+  onToggleHeatmap: () => void;
   testedKeys: Set<string>;
+  pressCounts: Record<string, number>;
+  kpm: number;
   onResetTestedKeys: () => void;
   paintBrushMode?: boolean;
   onPaintKey?: (keyId: string) => void;
+  onEraseKeyColor?: (keyId: string) => void;
+  audioBands?: number[];
 }
 
 export const KeyboardCanvas: React.FC<KeyboardCanvasProps> = ({
@@ -38,24 +47,34 @@ export const KeyboardCanvas: React.FC<KeyboardCanvasProps> = ({
   onChangeLayer,
   selectedKeyId,
   onSelectKey,
+  onResetKey,
   layerBindings,
   lighting,
   hardware,
+  onToggleGameModeLock,
   pressedKeys,
   lastPressedAt,
   ripples,
   onTriggerVirtualPress,
   keyTesterEnabled,
   onToggleKeyTester,
+  heatmapEnabled,
+  onToggleHeatmap,
   testedKeys,
+  pressCounts,
+  kpm,
   onResetTestedKeys,
   paintBrushMode,
   onPaintKey,
+  onEraseKeyColor,
+  audioBands,
 }) => {
   const [tickMs, setTickMs] = useState<number>(() => performance.now());
   const pausedOffsetRef = useRef<number>(performance.now());
   const rafRef = useRef<number | null>(null);
-  const [isPaintingDrag, setIsPaintingDrag] = useState(false);
+  const [paintDragButton, setPaintDragButton] = useState<'paint' | 'erase' | null>(null);
+  const [hoveredKeyId, setHoveredKeyId] = useState<string | null>(null);
+  const [gameLockEditMode, setGameLockEditMode] = useState(false);
 
   useEffect(() => {
     const prefersReduced =
@@ -67,14 +86,14 @@ export const KeyboardCanvas: React.FC<KeyboardCanvasProps> = ({
       return;
     }
 
+    const hasOverlay = lighting.reactiveOverlay && lighting.reactiveOverlay !== 'none';
     if (
       prefersReduced ||
-      lighting.mode === 'off' ||
-      lighting.mode === 'static' ||
-      lighting.mode === 'custom'
+      ((lighting.mode === 'off' || lighting.mode === 'static' || lighting.mode === 'custom') &&
+        !hasOverlay)
     ) {
       setTickMs(performance.now());
-      if (lighting.mode !== 'reactive' && lighting.mode !== 'ripple') {
+      if (lighting.mode !== 'reactive' && lighting.mode !== 'ripple' && !hasOverlay) {
         return;
       }
     }
@@ -90,16 +109,26 @@ export const KeyboardCanvas: React.FC<KeyboardCanvasProps> = ({
       running = false;
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     };
-  }, [lighting.mode, lighting.speed, lighting.brightness, lighting.paused]);
+  }, [lighting.mode, lighting.speed, lighting.brightness, lighting.paused, lighting.reactiveOverlay]);
 
   useEffect(() => {
-    const stopDrag = () => setIsPaintingDrag(false);
+    const stopDrag = () => setPaintDragButton(null);
     window.addEventListener('mouseup', stopDrag);
     return () => window.removeEventListener('mouseup', stopDrag);
   }, []);
 
+  useEffect(() => {
+    if (activeLayer !== 'gaming' && gameLockEditMode) {
+      setGameLockEditMode(false);
+    }
+  }, [activeLayer, gameLockEditMode]);
+
   const handleKeyClick = (key: KD1BKeyDef) => {
     onTriggerVirtualPress(key);
+    if (activeLayer === 'gaming' && gameLockEditMode) {
+      onToggleGameModeLock(key.id);
+      return;
+    }
     if (
       activeSection === 'lighting' &&
       lighting.mode === 'custom' &&
@@ -112,19 +141,39 @@ export const KeyboardCanvas: React.FC<KeyboardCanvasProps> = ({
     onSelectKey(key.id);
   };
 
-  const handleKeyMouseEnter = (key: KD1BKeyDef) => {
+  const handleKeyContextMenu = (e: React.MouseEvent, key: KD1BKeyDef) => {
+    e.preventDefault();
     if (
-      isPaintingDrag &&
       activeSection === 'lighting' &&
       lighting.mode === 'custom' &&
       paintBrushMode &&
-      onPaintKey
+      onEraseKeyColor
     ) {
-      onPaintKey(key.id);
+      onEraseKeyColor(key.id);
+      return;
+    }
+    if (activeSection === 'keymap') {
+      onResetKey(key.id);
     }
   };
 
-  const unitSize = 40; // 23u * 40px = 920px crisp full-size keyboard
+  const handleKeyMouseEnter = (key: KD1BKeyDef) => {
+    setHoveredKeyId(key.id);
+    if (
+      paintDragButton &&
+      activeSection === 'lighting' &&
+      lighting.mode === 'custom' &&
+      paintBrushMode
+    ) {
+      if (paintDragButton === 'paint' && onPaintKey) {
+        onPaintKey(key.id);
+      } else if (paintDragButton === 'erase' && onEraseKeyColor) {
+        onEraseKeyColor(key.id);
+      }
+    }
+  };
+
+  const unitSize = 40;
   const gap = 3;
   const plateWidth = 23 * unitSize + 14;
   const plateHeight = 6.35 * unitSize + 14;
@@ -135,23 +184,42 @@ export const KeyboardCanvas: React.FC<KeyboardCanvasProps> = ({
       : lighting.primaryColor;
 
   const switchMeta = SWITCH_CATALOG[hardware.switchType];
+  const maxPressCount = Math.max(1, ...Object.values(pressCounts));
+  const totalPresses = Object.values(pressCounts).reduce((a, b) => a + b, 0);
+
+  const hoveredKey = hoveredKeyId
+    ? KD1B_KEYS.find((k) => k.id === hoveredKeyId) || null
+    : null;
+  const hoveredRgb = hoveredKey
+    ? computeKeyRgb(
+        hoveredKey,
+        lighting,
+        lighting.paused ? pausedOffsetRef.current : tickMs,
+        pressedKeys,
+        lastPressedAt,
+        ripples,
+        audioBands
+      )
+    : null;
+  const hoveredBinding = hoveredKey ? layerBindings[activeLayer]?.[hoveredKey.id] : undefined;
 
   return (
     <section className="flex flex-col items-center w-full select-none">
       {/* Toolbar directly above chassis */}
       <div className="w-full max-w-[970px] flex flex-wrap items-center justify-between gap-3 mb-3 px-1">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <div className="flex items-center bg-[#12141A] border border-[#232732] rounded-lg p-1">
             {(
               [
-                { id: 'base', label: 'Базовый слой' },
-                { id: 'fn', label: 'Fn-слой' },
-                { id: 'gaming', label: 'Игровой' },
-              ] as { id: LayerId; label: string }[]
+                { id: 'base', label: 'Базовый слой', hint: 'Alt+1' },
+                { id: 'fn', label: 'Fn-слой', hint: 'Alt+2' },
+                { id: 'gaming', label: 'Игровой', hint: 'Alt+3' },
+              ] as { id: LayerId; label: string; hint: string }[]
             ).map((layer) => (
               <button
                 key={layer.id}
                 type="button"
+                title={layer.hint}
                 onClick={() => onChangeLayer(layer.id)}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   activeLayer === layer.id
@@ -164,21 +232,58 @@ export const KeyboardCanvas: React.FC<KeyboardCanvasProps> = ({
             ))}
           </div>
 
-          <span className="hidden md:inline text-xs text-[#687182]">
-            104 клавиши · {switchMeta.name} · {hardware.pollingRate} Гц
+          {activeLayer === 'gaming' && (
+            <button
+              type="button"
+              onClick={() => setGameLockEditMode((v) => !v)}
+              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                gameLockEditMode
+                  ? 'bg-[#F59E0B]/15 border-[#F59E0B] text-[#FCD34D]'
+                  : 'bg-[#12141A] border-[#232732] text-[#9AA3B2] hover:text-[#F1F3F7]'
+              }`}
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>
+                {gameLockEditMode
+                  ? `Блокировка клавиш (${hardware.gameModeLockedKeys.length})`
+                  : 'Блокировки G HUB'}
+              </span>
+            </button>
+          )}
+
+          <span className="hidden xl:inline text-xs text-[#687182]">
+            {switchMeta.name} · {hardware.pollingRate} Гц
+            {hardware.socdEnabled ? ' · SOCD A↔D' : ''}
           </span>
         </div>
 
         <div className="flex items-center gap-2">
-          {keyTesterEnabled && testedKeys.size > 0 && (
+          {(keyTesterEnabled || heatmapEnabled) && totalPresses > 0 && (
+            <span className="font-mono text-xs text-[#9AA3B2] px-2">
+              {kpm} кл/мин · {totalPresses} наж.
+            </span>
+          )}
+          {(keyTesterEnabled || heatmapEnabled) && (testedKeys.size > 0 || totalPresses > 0) && (
             <button
               type="button"
               onClick={onResetTestedKeys}
               className="px-2.5 py-1.5 text-xs font-medium text-[#9AA3B2] hover:text-white bg-[#12141A] border border-[#232732] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Сбросить ({testedKeys.size}/104)
+              Сброс ({testedKeys.size}/104)
             </button>
           )}
+          <button
+            type="button"
+            onClick={onToggleHeatmap}
+            className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              heatmapEnabled
+                ? 'bg-[#F97316]/15 border-[#F97316] text-[#FDBA74]'
+                : 'bg-[#12141A] border-[#232732] text-[#9AA3B2] hover:text-[#F1F3F7]'
+            }`}
+          >
+            <Flame className="w-3.5 h-3.5" />
+            <span>Тепловая карта</span>
+          </button>
           <button
             type="button"
             onClick={onToggleKeyTester}
@@ -188,7 +293,7 @@ export const KeyboardCanvas: React.FC<KeyboardCanvasProps> = ({
                 : 'bg-[#12141A] border-[#232732] text-[#9AA3B2] hover:text-[#F1F3F7]'
             }`}
           >
-            {keyTesterEnabled ? 'Тест клавиш: Вкл' : 'Тест клавиш'}
+            {keyTesterEnabled ? 'Тест: Вкл' : 'Тест клавиш'}
           </button>
         </div>
       </div>
@@ -211,8 +316,9 @@ export const KeyboardCanvas: React.FC<KeyboardCanvasProps> = ({
               width: `${plateWidth}px`,
               height: `${plateHeight}px`,
             }}
+            onMouseLeave={() => setHoveredKeyId(null)}
           >
-            {/* Hardware Status LEDs above Numpad (matching real KD1b layout) */}
+            {/* Hardware Status LEDs above Numpad */}
             <div
               className="absolute flex items-center justify-between px-1.5"
               style={{
@@ -246,17 +352,39 @@ export const KeyboardCanvas: React.FC<KeyboardCanvasProps> = ({
               const isPressed = pressedKeys.has(key.id);
               const isSelected = selectedKeyId === key.id;
               const isTested = keyTesterEnabled && testedKeys.has(key.id);
+              const isGameLocked =
+                activeLayer === 'gaming' &&
+                hardware.gameModeLockedKeys.includes(key.id);
               const binding = layerBindings[activeLayer]?.[key.id];
               const isRemapped = Boolean(binding);
 
-              const { rgbString, intensity } = computeKeyRgb(
+              const computed = computeKeyRgb(
                 key,
                 lighting,
                 lighting.paused ? pausedOffsetRef.current : tickMs,
                 pressedKeys,
                 lastPressedAt,
-                ripples
+                ripples,
+                audioBands
               );
+
+              // Heatmap override if enabled
+              let rgbString = computed.rgbString;
+              let intensity = computed.intensity;
+              const keyHits = pressCounts[key.id] || 0;
+              if (heatmapEnabled) {
+                if (keyHits === 0) {
+                  rgbString = 'rgb(20, 26, 36)';
+                  intensity = 0.08;
+                } else {
+                  const ratio = Math.min(1, keyHits / maxPressCount);
+                  const r = Math.round(6 + ratio * 235);
+                  const g = Math.round(ratio < 0.5 ? 182 : 182 - (ratio - 0.5) * 300);
+                  const b = Math.round((1 - ratio) * 240);
+                  rgbString = `rgb(${r}, ${Math.max(20, g)}, ${b})`;
+                  intensity = 0.45 + ratio * 0.55;
+                }
+              }
 
               const left = 7 + key.x * unitSize + gap / 2;
               const top = 7 + key.y * unitSize + gap / 2;
@@ -278,22 +406,23 @@ export const KeyboardCanvas: React.FC<KeyboardCanvasProps> = ({
                 ? 'Caps'
                 : key.label;
 
-              const isDisabledKey = binding?.category === 'disabled';
+              const isDisabledKey = binding?.category === 'disabled' || isGameLocked;
 
               return (
                 <button
                   key={key.id}
                   type="button"
-                  onMouseDown={() => {
+                  onMouseDown={(e) => {
                     if (
                       activeSection === 'lighting' &&
                       lighting.mode === 'custom' &&
                       paintBrushMode
                     ) {
-                      setIsPaintingDrag(true);
+                      setPaintDragButton(e.button === 2 ? 'erase' : 'paint');
                     }
                   }}
                   onMouseEnter={() => handleKeyMouseEnter(key)}
+                  onContextMenu={(e) => handleKeyContextMenu(e, key)}
                   onClick={() => handleKeyClick(key)}
                   aria-label={`Клавиша ${key.label}`}
                   className={`absolute rounded-[6px] transition-transform duration-75 focus:outline-none cursor-pointer group ${
@@ -305,30 +434,33 @@ export const KeyboardCanvas: React.FC<KeyboardCanvasProps> = ({
                     width: `${width}px`,
                     height: `${height}px`,
                     boxShadow:
-                      lighting.mode !== 'off' && intensity > 0.04
+                      (lighting.mode !== 'off' || heatmapEnabled) && intensity > 0.04
                         ? `0 0 ${Math.round(6 + intensity * 8)}px ${rgbString}66, inset 0 0 0 1px ${rgbString}44`
                         : 'inset 0 0 0 1px rgba(255,255,255,0.05)',
                   }}
                 >
-                  {/* Switch plate RGB underglow base */}
                   <span
                     className="absolute inset-0 rounded-[6px] pointer-events-none"
                     style={{
                       backgroundColor:
-                        lighting.mode === 'off' ? '#12141B' : rgbString,
-                      opacity: lighting.mode === 'off' ? 0.5 : 0.35 + intensity * 0.45,
+                        lighting.mode === 'off' && !heatmapEnabled ? '#12141B' : rgbString,
+                      opacity:
+                        lighting.mode === 'off' && !heatmapEnabled
+                          ? 0.5
+                          : 0.35 + intensity * 0.45,
                     }}
                   />
 
-                  {/* Sculpted Keycap Top Surface */}
                   <span
                     className={`relative flex flex-col justify-between w-full h-full rounded-[5px] p-1 border transition-colors ${keycapBg} ${
                       isSelected
                         ? 'border-[#E11D48] ring-1 ring-[#E11D48]'
+                        : isGameLocked
+                        ? 'border-[#F59E0B]/70'
                         : isTested
                         ? 'border-[#10B981]'
                         : 'border-[#2B303D] group-hover:border-[#495168]'
-                    } ${isDisabledKey ? 'opacity-45' : ''}`}
+                    } ${isDisabledKey ? 'opacity-50' : ''}`}
                     style={{
                       boxShadow: isPressed
                         ? 'inset 0 2px 4px rgba(0,0,0,0.85)'
@@ -346,11 +478,11 @@ export const KeyboardCanvas: React.FC<KeyboardCanvasProps> = ({
                         }`}
                         style={{
                           color:
-                            lighting.mode !== 'off' && intensity > 0.2
+                            (lighting.mode !== 'off' || heatmapEnabled) && intensity > 0.2
                               ? '#F8FAFC'
                               : '#CBD5E1',
                           textShadow:
-                            lighting.mode !== 'off' && intensity > 0.25
+                            (lighting.mode !== 'off' || heatmapEnabled) && intensity > 0.25
                               ? `0 0 7px ${rgbString}`
                               : 'none',
                         }}
@@ -358,22 +490,28 @@ export const KeyboardCanvas: React.FC<KeyboardCanvasProps> = ({
                         {key.id === 'space' ? '' : primaryLegend}
                       </span>
 
-                      {key.subLabel && !binding && (
+                      {key.subLabel && !binding && !isGameLocked && (
                         <span className="text-[7.5px] font-mono text-[#64748B] leading-none">
                           {key.subLabel}
                         </span>
                       )}
 
-                      {isRemapped && (
+                      {isGameLocked ? (
+                        <Lock className="w-2.5 h-2.5 text-[#F59E0B] shrink-0" />
+                      ) : isRemapped ? (
                         <span
                           className="w-1.5 h-1.5 rounded-full bg-[#E11D48] shrink-0"
                           title={`Переназначено: ${binding.label}`}
                         />
-                      )}
+                      ) : null}
                     </span>
 
                     <span className="flex items-end justify-between w-full leading-none">
-                      {key.id === 'space' ? (
+                      {heatmapEnabled && keyHits > 0 ? (
+                        <span className="text-[8px] font-mono text-[#F8FAFC] ml-auto">
+                          {keyHits}
+                        </span>
+                      ) : key.id === 'space' ? (
                         <span
                           className="mx-auto w-20 h-[2px] rounded-full mb-0.5"
                           style={{
@@ -394,11 +532,57 @@ export const KeyboardCanvas: React.FC<KeyboardCanvasProps> = ({
                 </button>
               );
             })}
+
+            {/* Live Hover Tooltip */}
+            {hoveredKey && hoveredRgb && (
+              <div
+                className="pointer-events-none absolute z-30 px-2.5 py-1.5 rounded-lg bg-[#12141A]/95 border border-[#2D3343] shadow-xl flex items-center gap-2.5 text-[11px] whitespace-nowrap"
+                style={{
+                  left: `${Math.min(
+                    plateWidth - 250,
+                    Math.max(8, 7 + hoveredKey.x * unitSize)
+                  )}px`,
+                  top: `${
+                    hoveredKey.y < 1.5
+                      ? 7 + (hoveredKey.y + (hoveredKey.h || 1)) * unitSize + 6
+                      : 7 + hoveredKey.y * unitSize - 38
+                  }px`,
+                }}
+              >
+                <span
+                  className="w-2.5 h-2.5 rounded-sm border border-white/20 shrink-0"
+                  style={{ backgroundColor: hoveredRgb.hex }}
+                />
+                <span className="font-mono font-medium text-[#F1F3F7]">
+                  {hoveredKey.label}
+                </span>
+                <span className="font-mono text-[#687182]">
+                  0x{hoveredKey.hidUsage.toString(16).toUpperCase().padStart(2, '0')}
+                </span>
+                <span className="text-[#9AA3B2]">
+                  →{' '}
+                  {activeLayer === 'gaming' &&
+                  hardware.gameModeLockedKeys.includes(hoveredKey.id)
+                    ? 'Заблокирована (Игровой)'
+                    : hoveredBinding
+                    ? hoveredBinding.label
+                    : 'Штатная'}
+                </span>
+                <span className="font-mono text-[#CBD5E1]">{hoveredRgb.hex}</span>
+              </div>
+            )}
           </div>
 
-          {/* Bottom Bezel Dark Project Engraving matching Page 4 */}
-          <div className="flex items-center justify-between pt-2.5 px-1 text-[10px] font-mono text-[#5B6373] tracking-widest">
-            <span>443 × 143 × 38 MM · 1370G · HOT-SWAP OPTICAL</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 px-1 text-[10px] font-mono text-[#5B6373]">
+            <span>
+              {activeLayer === 'gaming' && gameLockEditMode
+                ? 'Клик по клавише: заблокировать/разблокировать в Игровом режиме (G HUB)'
+                : activeSection === 'lighting' && lighting.mode === 'custom'
+                ? 'ЛКМ: закрасить клавишу · ПКМ: стереть цвет'
+                : activeSection === 'keymap'
+                ? 'ЛКМ: выбрать клавишу · ПКМ: сбросить назначение'
+                : '443 × 143 × 38 MM · 1370G · iONE TURING (195D:2061)'}
+            </span>
             <span>DARK PROJECT KD1B</span>
           </div>
         </div>

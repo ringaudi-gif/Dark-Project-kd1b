@@ -1,38 +1,46 @@
 import React, { useRef, useState } from 'react';
 import {
-  CheckCircle2,
-  Cpu,
+  Activity,
+  Copy,
   Download,
   FileText,
+  Layers,
+  Plus,
   RotateCcw,
+  Terminal,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import { KD1B_SPECS, SWITCH_CATALOG } from '../data/kd1bLayout';
 import {
-  FirmwareInfo,
+  AutoSwitchRule,
   GateronSwitchType,
   HardwareSettings,
+  HidPacketLog,
+  KeyboardProfile,
   PollingRate,
 } from '../types/keyboard';
 
 interface FirmwarePanelProps {
   hardware: HardwareSettings;
   onChangeHardware: (patch: Partial<HardwareSettings>) => void;
-  firmware: FirmwareInfo;
-  installedVersion: string;
-  onFirmwareUpdated: (newVersion: string) => void;
+  chipFirmware: string;
+  packetSize: 64 | 256;
+  connected: boolean;
+  flashWriteCount: number;
+  packetLogs: HidPacketLog[];
+  onPingTelemetry: () => void;
+  onSendRgbFrameSample: () => void;
+  onClearLogs: () => void;
   onExportProfile: () => void;
   onImportProfile: (jsonText: string) => void;
   onFactoryReset: () => void;
+  profiles: KeyboardProfile[];
+  autoRules: AutoSwitchRule[];
+  onSaveAutoRule: (rule: AutoSwitchRule) => void;
+  onDeleteAutoRule: (id: string) => void;
+  onSimulateProcessSwitch: (processName: string) => void;
 }
-
-const FLASH_STAGES = [
-  'Перевод контроллера SONiX в режим загрузчика...',
-  'Стирание секторов энергонезависимой памяти...',
-  'Запись образа прошивки v1.5.0 (64 КБ)...',
-  'Верификация контрольной суммы SHA-256...',
-  'Перезагрузка клавиатуры и восстановление профилей...',
-];
 
 const OFFICIAL_FN_HOTKEYS = [
   { keys: 'Fn + F1', desc: 'Беззвучный режим' },
@@ -48,46 +56,41 @@ const OFFICIAL_FN_HOTKEYS = [
   { keys: 'Fn + Win', desc: 'Блокировка клавиши Win' },
 ];
 
+const UDEV_RULE =
+  'SUBSYSTEM=="usb", ATTR{idVendor}=="195d", ATTR{idProduct}=="2061", MODE="0666", TAG+="uaccess"';
+
 export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
   hardware,
   onChangeHardware,
-  firmware,
-  installedVersion,
-  onFirmwareUpdated,
+  chipFirmware,
+  packetSize,
+  connected,
+  flashWriteCount,
+  packetLogs,
+  onPingTelemetry,
+  onSendRgbFrameSample,
+  onClearLogs,
   onExportProfile,
   onImportProfile,
   onFactoryReset,
+  profiles,
+  autoRules,
+  onSaveAutoRule,
+  onDeleteAutoRule,
+  onSimulateProcessSwitch,
 }) => {
-  const [flashing, setFlashing] = useState(false);
-  const [flashProgress, setFlashProgress] = useState(0);
-  const [flashStageIdx, setFlashStageIdx] = useState(0);
   const [confirmFactoryReset, setConfirmFactoryReset] = useState(false);
   const [showPdfManual, setShowPdfManual] = useState(false);
+  const [newAppName, setNewAppName] = useState('');
+  const [newProcessMatch, setNewProcessMatch] = useState('');
+  const [newRuleProfileId, setNewRuleProfileId] = useState(profiles[0]?.id || '');
+  const [testProcessInput, setTestProcessInput] = useState('cs2');
+  const [copiedUdev, setCopiedUdev] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const isUpToDate = installedVersion === firmware.latestVersion;
   const activeSwitch = SWITCH_CATALOG[hardware.switchType];
-
-  const startFirmwareFlash = () => {
-    if (flashing || isUpToDate) return;
-    setFlashing(true);
-    setFlashProgress(0);
-    setFlashStageIdx(0);
-
-    let step = 0;
-    const interval = window.setInterval(() => {
-      step += 1;
-      const pct = Math.min(100, step * 5);
-      setFlashProgress(pct);
-      setFlashStageIdx(Math.min(FLASH_STAGES.length - 1, Math.floor(pct / 21)));
-
-      if (pct >= 100) {
-        window.clearInterval(interval);
-        setFlashing(false);
-        onFirmwareUpdated(firmware.latestVersion);
-      }
-    }, 160);
-  };
+  const pollingRates: PollingRate[] = [125, 250, 500, 1000];
+  const switchTypes = Object.keys(SWITCH_CATALOG) as GateronSwitchType[];
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -102,8 +105,24 @@ export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
     e.target.value = '';
   };
 
-  const pollingRates: PollingRate[] = [125, 250, 500, 1000];
-  const switchTypes = Object.keys(SWITCH_CATALOG) as GateronSwitchType[];
+  const handleAddRule = () => {
+    if (!newAppName.trim() || !newProcessMatch.trim()) return;
+    onSaveAutoRule({
+      id: `rule-${Date.now()}`,
+      appName: newAppName.trim(),
+      processMatch: newProcessMatch.trim().toLowerCase(),
+      profileId: newRuleProfileId || profiles[0].id,
+      enabled: true,
+    });
+    setNewAppName('');
+    setNewProcessMatch('');
+  };
+
+  const handleCopyUdev = () => {
+    navigator.clipboard?.writeText(UDEV_RULE);
+    setCopiedUdev(true);
+    window.setTimeout(() => setCopiedUdev(false), 1800);
+  };
 
   return (
     <div className="space-y-6">
@@ -115,14 +134,14 @@ export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
               Аппаратные параметры KD1b
             </h2>
             <p className="text-xs text-[#9AA3B2] mt-0.5">
-              {KD1B_SPECS.dimensions} · {KD1B_SPECS.weight} · Кабель {KD1B_SPECS.cableLength} · {KD1B_SPECS.voltage}
+              {KD1B_SPECS.dimensions} · {KD1B_SPECS.weight} · {KD1B_SPECS.controller}
             </p>
           </div>
 
           {/* Gateron Optical Switch Selector */}
           <div>
             <div className="flex items-center justify-between mb-2">
-              <span className="text-xs text-[#9AA3B2]">Установленные свитчи (Hot-Swap)</span>
+              <span className="text-xs text-[#9AA3B2]">Свитчи Gateron Optical (Hot-Swap)</span>
               <span className="font-mono text-xs text-[#CBD5E1]">
                 {activeSwitch.force} · {activeSwitch.travel}
               </span>
@@ -146,7 +165,9 @@ export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
                       className="w-3.5 h-3.5 rounded-sm border border-white/15"
                       style={{ backgroundColor: sw.colorHex }}
                     />
-                    <span className="capitalize font-medium">{st}</span>
+                    <span className="capitalize font-medium">
+                      {st === 'white' ? 'Clear' : st}
+                    </span>
                   </button>
                 );
               })}
@@ -196,15 +217,16 @@ export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
               onChange={(e) => onChangeHardware({ debounceMs: Number(e.target.value) })}
               className="w-full studio-slider"
             />
-            <div className="flex justify-between text-[11px] text-[#687182] mt-1">
-              <span>1 мс (макс. скорость)</span>
-              <span>20 мс (макс. защита)</span>
-            </div>
           </div>
 
           {/* Toggle switches */}
           <div className="space-y-3 pt-2 border-t border-[#232732]">
             {[
+              {
+                key: 'socdEnabled' as const,
+                title: 'Приоритет последнего нажатия A ↔ D (SOCD / Rapid Tap)',
+                desc: 'Мгновенная смена направления стрейфа без взаимной блокировки клавиш',
+              },
               {
                 key: 'winKeyLocked' as const,
                 title: 'Блокировка клавиши Win (Fn + Win)',
@@ -291,7 +313,7 @@ export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
                 className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#9AA3B2] hover:text-[#E11D48] transition-colors cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span>Сброс до заводских</span>
+                <span>Аппаратный сброс (0x08 0x09)</span>
               </button>
             ) : (
               <div className="flex items-center gap-2">
@@ -317,85 +339,244 @@ export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
           </div>
         </div>
 
-        {/* Right: Firmware Update Manager + Official Fn Hotkeys */}
+        {/* Right: Real USB HID Packet Diagnostics & Flash Counter + Auto Profile Rules */}
         <div className="lg:col-span-6 space-y-6">
-          <div className="bg-[#12141A] border border-[#232732] rounded-xl p-5 space-y-5">
+          {/* USB HID Diagnostics & Flash Write Counter */}
+          <div className="bg-[#12141A] border border-[#232732] rounded-xl p-5 space-y-4">
             <div className="flex items-start justify-between pb-3 border-b border-[#232732]">
               <div>
-                <h2 className="text-base font-semibold text-[#F1F3F7]">
-                  Прошивка контроллера
+                <h2 className="text-base font-semibold text-[#F1F3F7] flex items-center gap-2">
+                  <Activity className="w-4 h-4 text-[#E11D48]" />
+                  <span>Диагностика USB HID и флеш-памяти</span>
                 </h2>
                 <p className="text-xs text-[#9AA3B2] mt-0.5">
-                  Микроконтроллер {firmware.mcuName} · Загрузчик {firmware.bootloaderVersion}
+                  Контроллер iONE Turing · VID 0x195D : PID 0x2061 · IFACE 2
                 </p>
               </div>
-              <Cpu className="w-4 h-4 text-[#9AA3B2]" />
+              <span className="font-mono text-xs text-[#CBD5E1]">
+                {connected ? 'WebHID USB' : 'Студия'}
+              </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
-              <div className="p-3.5 rounded-lg bg-[#0B0C0F] border border-[#232732]">
-                <p className="text-[11px] text-[#687182]">Установленная версия</p>
-                <p className="text-lg font-mono font-semibold text-[#F1F3F7] mt-1">
-                  v{installedVersion}
+            {/* 3 Telemetry Counters */}
+            <div className="grid grid-cols-3 gap-3">
+              <div className="p-3 rounded-lg bg-[#0B0C0F] border border-[#232732]">
+                <p className="text-[11px] text-[#687182]">Прошивка чипа</p>
+                <p className="text-base font-mono font-semibold text-[#F1F3F7] mt-0.5">
+                  {chipFirmware}
                 </p>
               </div>
-              <div className="p-3.5 rounded-lg bg-[#0B0C0F] border border-[#232732]">
-                <p className="text-[11px] text-[#687182]">Доступное обновление</p>
-                <p className="text-lg font-mono font-semibold text-[#10B981] mt-1">
-                  v{firmware.latestVersion}
+              <div className="p-3 rounded-lg bg-[#0B0C0F] border border-[#232732]">
+                <p className="text-[11px] text-[#687182]">Размер отчёта</p>
+                <p className="text-base font-mono font-semibold text-[#F1F3F7] mt-0.5">
+                  {packetSize} байт
+                </p>
+              </div>
+              <div className="p-3 rounded-lg bg-[#0B0C0F] border border-[#232732]">
+                <p className="text-[11px] text-[#687182]">Записей во флеш</p>
+                <p className="text-base font-mono font-semibold text-[#10B981] mt-0.5">
+                  {flashWriteCount}
                 </p>
               </div>
             </div>
 
-            <div>
-              <p className="text-xs font-medium text-[#9AA3B2] mb-2">
-                Изменения в версии v{firmware.latestVersion} от {firmware.releaseDate}
-              </p>
-              <ul className="space-y-2 text-xs text-[#CBD5E1]">
-                {firmware.changelog.map((line, i) => (
-                  <li key={i} className="flex items-start gap-2.5 leading-relaxed">
-                    <span className="font-mono text-[#687182] mt-0.5">
-                      {String(i + 1).padStart(2, '0')}.
-                    </span>
-                    <span>{line}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            <div className="pt-3 border-t border-[#232732]">
-              {flashing ? (
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-[#F1F3F7]">{FLASH_STAGES[flashStageIdx]}</span>
-                    <span className="font-mono text-[#E11D48]">{flashProgress}%</span>
-                  </div>
-                  <div className="w-full h-2 rounded-full bg-[#0B0C0F] overflow-hidden border border-[#232732]">
-                    <div
-                      className="h-full bg-[#E11D48] transition-all duration-150"
-                      style={{ width: `${flashProgress}%` }}
-                    />
-                  </div>
-                  <p className="text-[11px] text-[#9AA3B2]">
-                    Не отключайте USB-кабель от клавиатуры до завершения проверки памяти.
-                  </p>
-                </div>
-              ) : isUpToDate ? (
-                <div className="flex items-center justify-between py-2.5 px-3.5 rounded-lg bg-[#10B981]/10 border border-[#10B981]/30">
-                  <div className="flex items-center gap-2 text-xs font-medium text-[#10B981]">
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>Установлена актуальная версия прошивки v{installedVersion}</span>
-                  </div>
-                </div>
-              ) : (
+            {/* Diagnostic actions */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={startFirmwareFlash}
-                  className="w-full py-2.5 px-4 rounded-lg bg-[#E11D48] hover:bg-[#BE123C] text-white text-sm font-medium transition-colors cursor-pointer"
+                  onClick={onPingTelemetry}
+                  className="px-3 py-1.5 text-xs font-medium bg-[#1A1D26] border border-[#2D3240] hover:border-[#475569] text-[#F1F3F7] rounded-lg cursor-pointer"
                 >
-                  Обновить прошивку до v{firmware.latestVersion}
+                  Телеметрия (0x08 0x20 0x87)
+                </button>
+                <button
+                  type="button"
+                  onClick={onSendRgbFrameSample}
+                  className="px-3 py-1.5 text-xs font-medium bg-[#1A1D26] border border-[#2D3240] hover:border-[#475569] text-[#F1F3F7] rounded-lg cursor-pointer"
+                >
+                  Тест RGB-кадра (378 байт)
+                </button>
+              </div>
+              {packetLogs.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onClearLogs}
+                  className="text-xs text-[#687182] hover:text-[#F1F3F7] cursor-pointer"
+                >
+                  Очистить лог
                 </button>
               )}
+            </div>
+
+            {/* Packet Stream Log */}
+            <div className="rounded-lg bg-[#08090C] border border-[#1E222D] p-2.5 max-h-44 overflow-y-auto space-y-1.5 font-mono text-[11px]">
+              {packetLogs.length === 0 ? (
+                <div className="py-5 text-center text-[#687182] font-sans">
+                  Нажмите «Записать в память» (Ctrl+S) или кнопку телеметрии для просмотра USB-пакетов.
+                </div>
+              ) : (
+                packetLogs.map((log) => (
+                  <div
+                    key={log.id}
+                    className="flex flex-col gap-0.5 py-1 border-b border-[#151821] last:border-b-0"
+                  >
+                    <div className="flex items-center justify-between text-[#CBD5E1]">
+                      <span>
+                        <span className="text-[#687182]">{log.timestamp}</span>{' '}
+                        <span className="text-[#E11D48]">{log.opcode}</span>{' '}
+                        <span className="font-sans">{log.commandName}</span>
+                      </span>
+                      <span className="text-[#687182]">
+                        {log.byteCount}B · {log.chunks} ч.
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-[#5B6373] truncate">
+                      {log.hexPreview}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Linux udev rule helper */}
+            <div className="pt-2 border-t border-[#232732]">
+              <div className="flex items-center justify-between text-[11px] text-[#9AA3B2] mb-1.5">
+                <span className="flex items-center gap-1.5">
+                  <Terminal className="w-3.5 h-3.5" />
+                  Правило udev для Linux / CachyOS (без sudo)
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyUdev}
+                  className="flex items-center gap-1 text-[#CBD5E1] hover:text-white cursor-pointer"
+                >
+                  <Copy className="w-3 h-3" />
+                  <span>{copiedUdev ? 'Скопировано' : 'Копировать'}</span>
+                </button>
+              </div>
+              <code className="block p-2 rounded bg-[#08090C] border border-[#1E222D] text-[10px] font-mono text-[#9AA3B2] overflow-x-auto whitespace-nowrap">
+                {UDEV_RULE}
+              </code>
+            </div>
+          </div>
+
+          {/* Auto Profile Switcher by App / Game */}
+          <div className="bg-[#12141A] border border-[#232732] rounded-xl p-5 space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-[#232732]">
+              <div>
+                <h3 className="text-base font-semibold text-[#F1F3F7] flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-[#9AA3B2]" />
+                  <span>Автопереключение профилей</span>
+                </h3>
+                <p className="text-xs text-[#9AA3B2] mt-0.5">
+                  Привязка профилей к запуску игр и программ
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2 max-h-40 overflow-y-auto">
+              {autoRules.map((rule) => {
+                const prof = profiles.find((p) => p.id === rule.profileId);
+                return (
+                  <div
+                    key={rule.id}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#0B0C0F] border border-[#232732] text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="font-medium text-[#F1F3F7] truncate">
+                        {rule.appName}{' '}
+                        <span className="font-mono text-[11px] text-[#687182]">
+                          ({rule.processMatch})
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[#9AA3B2] truncate">
+                        → {prof?.name || 'Профиль 1'}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSaveAutoRule({ ...rule, enabled: !rule.enabled })
+                        }
+                        className={`px-2 py-1 rounded text-[11px] border cursor-pointer ${
+                          rule.enabled
+                            ? 'bg-[#10B981]/15 border-[#10B981]/40 text-[#10B981]'
+                            : 'bg-[#161922] border-[#282D3A] text-[#687182]'
+                        }`}
+                      >
+                        {rule.enabled ? 'Вкл' : 'Выкл'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteAutoRule(rule.id)}
+                        className="p-1 text-[#687182] hover:text-[#E11D48] cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Add new rule */}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-2 border-t border-[#232732]">
+              <input
+                type="text"
+                value={newAppName}
+                onChange={(e) => setNewAppName(e.target.value)}
+                placeholder="Программа (напр. Blender)"
+                className="sm:col-span-4 px-2.5 py-1.5 text-xs bg-[#0B0C0F] border border-[#232732] rounded-lg text-[#F1F3F7]"
+              />
+              <input
+                type="text"
+                value={newProcessMatch}
+                onChange={(e) => setNewProcessMatch(e.target.value)}
+                placeholder="Процесс (blender)"
+                className="sm:col-span-3 px-2.5 py-1.5 text-xs font-mono bg-[#0B0C0F] border border-[#232732] rounded-lg text-[#F1F3F7]"
+              />
+              <select
+                value={newRuleProfileId}
+                onChange={(e) => setNewRuleProfileId(e.target.value)}
+                className="sm:col-span-3 px-2 py-1.5 text-xs bg-[#0B0C0F] border border-[#232732] rounded-lg text-[#F1F3F7]"
+              >
+                {profiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={handleAddRule}
+                className="sm:col-span-2 flex items-center justify-center gap-1 py-1.5 px-2 text-xs font-medium bg-[#E11D48] hover:bg-[#BE123C] text-white rounded-lg cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Добавить</span>
+              </button>
+            </div>
+
+            {/* Test matching */}
+            <div className="flex items-center gap-2 pt-1">
+              <span className="text-[11px] text-[#687182] whitespace-nowrap">
+                Тест процесса:
+              </span>
+              <input
+                type="text"
+                value={testProcessInput}
+                onChange={(e) => setTestProcessInput(e.target.value)}
+                className="flex-1 px-2.5 py-1 text-xs font-mono bg-[#0B0C0F] border border-[#232732] rounded-lg text-[#F1F3F7]"
+              />
+              <button
+                type="button"
+                onClick={() => onSimulateProcessSwitch(testProcessInput)}
+                className="px-3 py-1 text-xs bg-[#1A1D26] border border-[#2D3240] hover:border-[#475569] text-[#CBD5E1] rounded-lg cursor-pointer whitespace-nowrap"
+              >
+                Проверить автопереключение
+              </button>
             </div>
           </div>
 
@@ -407,7 +588,7 @@ export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
                   Штатные комбинации и инструкция
                 </h3>
                 <p className="text-xs text-[#9AA3B2] mt-0.5">
-                  Справочник горячих клавиш из руководства Dark Project KD1b
+                  Справочник горячих клавиш Dark Project KD1b
                 </p>
               </div>
               <button
@@ -425,7 +606,7 @@ export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
                 <iframe
                   src={KD1B_SPECS.manualUrl}
                   title="Официальная инструкция Dark Project KD1b"
-                  className="w-full h-[360px] rounded-lg border border-[#232732] bg-[#0B0C0F]"
+                  className="w-full h-[340px] rounded-lg border border-[#232732] bg-[#0B0C0F]"
                 />
                 <div className="flex justify-end">
                   <a

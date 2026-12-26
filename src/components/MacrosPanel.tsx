@@ -42,6 +42,10 @@ export const MacrosPanel: React.FC<MacrosPanelProps> = ({
     const pushKeyEvent = (type: 'keydown' | 'keyup', e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
+      if (e.code === 'Escape') {
+        if (type === 'keydown') setIsRecording(false);
+        return;
+      }
       if (e.repeat) return;
 
       const now = performance.now();

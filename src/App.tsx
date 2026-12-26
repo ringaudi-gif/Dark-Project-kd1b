@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Cpu,
@@ -17,13 +17,14 @@ import { LightingPanel } from './components/LightingPanel';
 import { MacrosPanel } from './components/MacrosPanel';
 import { KD1B_KEYS, SWITCH_CATALOG } from './data/kd1bLayout';
 import {
+  INITIAL_AUTO_SWITCH_RULES,
   INITIAL_MACROS,
   INITIAL_PROFILES,
-  KD1B_FIRMWARE,
 } from './data/presets';
 import { useWebHid } from './hooks/useWebHid';
 import {
   ActiveRipple,
+  AutoSwitchRule,
   HardwareSettings,
   KD1BKeyDef,
   KeyAction,
@@ -33,12 +34,23 @@ import {
   MacroDefinition,
   WorkspaceSection,
 } from './types/keyboard';
+import {
+  buildFactoryResetPacket,
+  buildKeyMatrixPacket,
+  buildMacroPacket,
+  buildPlanarRgbFramePacket,
+  buildProfileHardwarePacket,
+  buildSlotSwitchPacket,
+  buildTelemetryQuery,
+} from './utils/ioneProtocol';
+import { buildPlanarMatrixBuffer } from './utils/rgbEngine';
 
 const STORAGE_KEYS = {
-  profiles: 'dp_kd1b_104_profiles_v2',
-  activeProfileId: 'dp_kd1b_104_active_profile_v2',
-  macros: 'dp_kd1b_104_macros_v2',
-  firmware: 'dp_kd1b_104_fw_version_v2',
+  profiles: 'dp_kd1b_104_profiles_v5',
+  activeProfileId: 'dp_kd1b_104_active_profile_v5',
+  macros: 'dp_kd1b_104_macros_v5',
+  flashCount: 'dp_kd1b_104_flash_count_v5',
+  autoRules: 'dp_kd1b_104_auto_rules_v5',
 };
 
 function loadJson<T>(key: string, fallback: T): T {
@@ -51,30 +63,77 @@ function loadJson<T>(key: string, fallback: T): T {
   }
 }
 
+function normalizeProfile(profile: KeyboardProfile): KeyboardProfile {
+  const palette =
+    Array.isArray(profile.lighting?.paletteColors) && profile.lighting.paletteColors.length >= 2
+      ? profile.lighting.paletteColors.slice(0, 6)
+      : [
+          profile.lighting?.primaryColor || '#E11D48',
+          profile.lighting?.secondaryColor || '#F97316',
+        ];
+  return {
+    ...profile,
+    lighting: {
+      ...profile.lighting,
+      paletteColors: palette,
+      primaryColor: palette[0],
+      secondaryColor: palette[palette.length - 1],
+    },
+  };
+}
+
 export default function App() {
   const [activeSection, setActiveSection] = useState<WorkspaceSection>('keymap');
   const [activeLayer, setActiveLayer] = useState<LayerId>('base');
   const [selectedKeyId, setSelectedKeyId] = useState<string>('w');
 
-  const [profiles, setProfiles] = useState<KeyboardProfile[]>(() =>
-    loadJson(STORAGE_KEYS.profiles, INITIAL_PROFILES)
-  );
+  const [profiles, setProfiles] = useState<KeyboardProfile[]>(() => {
+    const loaded = loadJson<KeyboardProfile[]>(
+      STORAGE_KEYS.profiles,
+      loadJson<KeyboardProfile[]>('dp_kd1b_104_profiles_v4', INITIAL_PROFILES)
+    );
+    return Array.isArray(loaded) && loaded.length > 0
+      ? loaded.map(normalizeProfile)
+      : INITIAL_PROFILES;
+  });
   const [activeProfileId, setActiveProfileId] = useState<string>(() =>
-    loadJson(STORAGE_KEYS.activeProfileId, INITIAL_PROFILES[0].id)
+    loadJson(
+      STORAGE_KEYS.activeProfileId,
+      loadJson('dp_kd1b_104_active_profile_v4', INITIAL_PROFILES[0].id)
+    )
   );
   const [macros, setMacros] = useState<MacroDefinition[]>(() =>
-    loadJson(STORAGE_KEYS.macros, INITIAL_MACROS)
+    loadJson(
+      STORAGE_KEYS.macros,
+      loadJson('dp_kd1b_104_macros_v4', INITIAL_MACROS)
+    )
   );
-  const [installedFw, setInstalledFw] = useState<string>(() =>
-    loadJson(STORAGE_KEYS.firmware, KD1B_FIRMWARE.currentVersion)
+  const [flashWriteCount, setFlashWriteCount] = useState<number>(() =>
+    loadJson(STORAGE_KEYS.flashCount, loadJson('dp_kd1b_104_flash_count_v4', 12))
+  );
+  const [autoRules, setAutoRules] = useState<AutoSwitchRule[]>(() =>
+    loadJson(
+      STORAGE_KEYS.autoRules,
+      loadJson('dp_kd1b_104_auto_rules_v4', INITIAL_AUTO_SWITCH_RULES)
+    )
   );
 
-  // Interactive Keyboard States
+  // Interactive Keyboard & Heatmap States
   const [pressedKeys, setPressedKeys] = useState<Set<string>>(() => new Set());
   const [lastPressedAt, setLastPressedAt] = useState<Record<string, number>>({});
   const [ripples, setRipples] = useState<ActiveRipple[]>([]);
   const [keyTesterEnabled, setKeyTesterEnabled] = useState(false);
+  const [heatmapEnabled, setHeatmapEnabled] = useState(false);
   const [testedKeys, setTestedKeys] = useState<Set<string>>(() => new Set());
+  const [pressCounts, setPressCounts] = useState<Record<string, number>>({});
+  const [recentKeyTimestamps, setRecentKeyTimestamps] = useState<number[]>([]);
+
+  // Audio Visualizer State (Web Audio API)
+  const [micActive, setMicActive] = useState(false);
+  const [audioBands, setAudioBands] = useState<number[] | undefined>(undefined);
+  const audioStreamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioRafRef = useRef<number | null>(null);
 
   // Lighting Per-Key Brush State
   const [brushColor, setBrushColor] = useState('#E11D48');
@@ -98,6 +157,13 @@ export default function App() {
     }, 2800);
   }, []);
 
+  // Live KPM calculation over rolling 15-second window
+  const kpm = useMemo(() => {
+    const now = Date.now();
+    const recent = recentKeyTimestamps.filter((ts) => now - ts < 15000);
+    return recent.length * 4;
+  }, [recentKeyTimestamps]);
+
   // Persist to localStorage automatically
   useEffect(() => {
     try {
@@ -107,11 +173,66 @@ export default function App() {
         JSON.stringify(activeProfileId)
       );
       localStorage.setItem(STORAGE_KEYS.macros, JSON.stringify(macros));
-      localStorage.setItem(STORAGE_KEYS.firmware, JSON.stringify(installedFw));
+      localStorage.setItem(STORAGE_KEYS.flashCount, JSON.stringify(flashWriteCount));
+      localStorage.setItem(STORAGE_KEYS.autoRules, JSON.stringify(autoRules));
     } catch {
       // Ignore storage quota errors
     }
-  }, [profiles, activeProfileId, macros, installedFw]);
+  }, [profiles, activeProfileId, macros, flashWriteCount, autoRules]);
+
+  const stopMic = useCallback(() => {
+    if (audioRafRef.current !== null) cancelAnimationFrame(audioRafRef.current);
+    audioRafRef.current = null;
+    if (audioStreamRef.current) {
+      audioStreamRef.current.getTracks().forEach((t) => t.stop());
+      audioStreamRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+    setMicActive(false);
+    setAudioBands(undefined);
+  }, []);
+
+  const handleToggleMic = useCallback(async () => {
+    if (micActive) {
+      stopMic();
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const ctx = new AudioContext();
+      const src = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 64;
+      src.connect(analyser);
+
+      audioStreamRef.current = stream;
+      audioCtxRef.current = ctx;
+      setMicActive(true);
+
+      const data = new Uint8Array(analyser.frequencyBinCount);
+      const updateBands = () => {
+        analyser.getByteFrequencyData(data);
+        const bands: number[] = [];
+        for (let i = 0; i < 23; i++) {
+          const bin = Math.min(data.length - 1, Math.floor((i / 23) * (data.length * 0.75)));
+          bands.push(data[bin] / 255);
+        }
+        setAudioBands(bands);
+        audioRafRef.current = requestAnimationFrame(updateBands);
+      };
+      audioRafRef.current = requestAnimationFrame(updateBands);
+    } catch {
+      showToast('Доступ к микрофону не выдан — активен студийный ритм-спектр.');
+      setMicActive(false);
+    }
+  }, [micActive, showToast, stopMic]);
+
+  useEffect(() => {
+    return () => stopMic();
+  }, [stopMic]);
 
   const updateActiveProfile = useCallback(
     (updater: (profile: KeyboardProfile) => KeyboardProfile) => {
@@ -141,21 +262,28 @@ export default function App() {
     ]);
   }, []);
 
+  const recordKeyHit = useCallback((keyId: string) => {
+    const ts = Date.now();
+    setPressCounts((prev) => ({ ...prev, [keyId]: (prev[keyId] || 0) + 1 }));
+    setRecentKeyTimestamps((prev) => [...prev.filter((t) => ts - t < 15000), ts]);
+  }, []);
+
   const triggerVirtualPress = useCallback(
     (key: KD1BKeyDef) => {
       spawnRipple(key);
-      setPressedKeys((prev) => {
-        const next = new Set(prev);
-        next.add(key.id);
-        return next;
-      });
-      if (keyTesterEnabled) {
+      if (keyTesterEnabled || heatmapEnabled) {
+        recordKeyHit(key.id);
         setTestedKeys((prev) => {
           const next = new Set(prev);
           next.add(key.id);
           return next;
         });
       }
+      setPressedKeys((prev) => {
+        const next = new Set(prev);
+        next.add(key.id);
+        return next;
+      });
       window.setTimeout(() => {
         setPressedKeys((prev) => {
           const next = new Set(prev);
@@ -164,12 +292,98 @@ export default function App() {
         });
       }, 150);
     },
-    [keyTesterEnabled, spawnRipple]
+    [heatmapEnabled, keyTesterEnabled, recordKeyHit, spawnRipple]
   );
 
-  // Physical Keyboard real-time mirror
+  const handleSelectProfile = useCallback(
+    async (prof: KeyboardProfile) => {
+      setActiveProfileId(prof.id);
+      await webHid.sendHidCommand(buildSlotSwitchPacket(prof.slotIndex));
+    },
+    [webHid]
+  );
+
+  const handleSaveToMemory = useCallback(async () => {
+    const macroSlotMap: Record<string, number> = {};
+    macros.slice(0, 16).forEach((m, idx) => {
+      macroSlotMap[m.id] = idx;
+    });
+    const swapCapsFn = activeProfile.hardware.swapCapsFn;
+
+    await webHid.sendHidCommand(buildProfileHardwarePacket(activeProfile));
+    await webHid.sendHidCommand(
+      buildKeyMatrixPacket(
+        'base',
+        KD1B_KEYS,
+        activeProfile.layers.base || {},
+        swapCapsFn,
+        macroSlotMap
+      )
+    );
+    await webHid.sendHidCommand(
+      buildKeyMatrixPacket(
+        'fn',
+        KD1B_KEYS,
+        activeProfile.layers.fn || {},
+        swapCapsFn,
+        macroSlotMap
+      )
+    );
+    await webHid.sendHidCommand(
+      buildKeyMatrixPacket(
+        'gaming',
+        KD1B_KEYS,
+        activeProfile.layers.gaming || {},
+        swapCapsFn,
+        macroSlotMap
+      )
+    );
+    await webHid.sendHidCommand(buildMacroPacket(macros));
+
+    setFlashWriteCount((c) => c + 1);
+    setHasUnsavedChanges(false);
+    showToast(
+      webHid.connected
+        ? `Профиль «${activeProfile.name}» записан во флеш-память контроллера (0x08 0x02/03/05).`
+        : `Профиль «${activeProfile.name}» сохранён; HID-пакеты сформированы.`
+    );
+  }, [activeProfile, macros, showToast, webHid]);
+
+  // Global Hotkeys + Physical Keyboard Mirror (with SOCD A<->D visualization!)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyS') {
+        e.preventDefault();
+        handleSaveToMemory();
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && ['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(e.code)) {
+        e.preventDefault();
+        const idx = Number(e.code.replace('Digit', '')) - 1;
+        if (profiles[idx]) {
+          handleSelectProfile(profiles[idx]);
+          showToast(`Переключено на ${profiles[idx].name}`);
+        }
+        return;
+      }
+
+      if (e.altKey && ['Digit1', 'Digit2', 'Digit3'].includes(e.code)) {
+        e.preventDefault();
+        const layers: LayerId[] = ['base', 'fn', 'gaming'];
+        const nextLayer = layers[Number(e.code.replace('Digit', '')) - 1];
+        setActiveLayer(nextLayer);
+        return;
+      }
+
+      if (e.code === 'Escape') {
+        const activeEl = document.activeElement as HTMLElement | null;
+        if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'SELECT')) {
+          activeEl.blur();
+          return;
+        }
+      }
+
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -183,21 +397,29 @@ export default function App() {
       const keyDef = KD1B_KEYS.find((k) => k.browserCode === e.code);
       if (!keyDef) return;
 
-      if (keyTesterEnabled) {
+      if (keyTesterEnabled || heatmapEnabled) {
         e.preventDefault();
       }
 
       if (!e.repeat) {
         spawnRipple(keyDef);
+        if (keyTesterEnabled || heatmapEnabled) {
+          recordKeyHit(keyDef.id);
+        }
       }
 
       setPressedKeys((prev) => {
         const next = new Set(prev);
+        // SteelSeries Rapid Tap / SOCD A <-> D mirror
+        if (activeProfile.hardware.socdEnabled) {
+          if (keyDef.id === 'a') next.delete('d');
+          if (keyDef.id === 'd') next.delete('a');
+        }
         next.add(keyDef.id);
         return next;
       });
 
-      if (keyTesterEnabled) {
+      if (keyTesterEnabled || heatmapEnabled) {
         setTestedKeys((prev) => {
           const next = new Set(prev);
           next.add(keyDef.id);
@@ -222,7 +444,17 @@ export default function App() {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [keyTesterEnabled, spawnRipple]);
+  }, [
+    activeProfile.hardware.socdEnabled,
+    handleSaveToMemory,
+    handleSelectProfile,
+    heatmapEnabled,
+    keyTesterEnabled,
+    profiles,
+    recordKeyHit,
+    showToast,
+    spawnRipple,
+  ]);
 
   // Handlers
   const handleAssignAction = (keyId: string, action: KeyAction) => {
@@ -263,6 +495,33 @@ export default function App() {
     showToast('Раскладка выбранного слоя сброшена.');
   };
 
+  const handleCopyLayerFromBase = () => {
+    if (activeLayer === 'base') return;
+    updateActiveProfile((profile) => ({
+      ...profile,
+      layers: {
+        ...profile.layers,
+        [activeLayer]: JSON.parse(JSON.stringify(profile.layers.base || {})),
+      },
+    }));
+    showToast(`Назначения из Базового слоя скопированы в «${activeLayer}».`);
+  };
+
+  const handleToggleGameModeLock = (keyId: string) => {
+    updateActiveProfile((profile) => {
+      const list = profile.hardware.gameModeLockedKeys || [];
+      const exists = list.includes(keyId);
+      const nextList = exists ? list.filter((k) => k !== keyId) : [...list, keyId];
+      return {
+        ...profile,
+        hardware: {
+          ...profile.hardware,
+          gameModeLockedKeys: nextList,
+        },
+      };
+    });
+  };
+
   const handleChangeLighting = (patch: Partial<LightingConfig>) => {
     updateActiveProfile((profile) => ({
       ...profile,
@@ -277,6 +536,27 @@ export default function App() {
         ...(profile.lighting.customSlots?.[slot] || profile.lighting.perKeyColors),
         [keyId]: brushColor,
       };
+      return {
+        ...profile,
+        lighting: {
+          ...profile.lighting,
+          perKeyColors: updatedMap,
+          customSlots: {
+            ...profile.lighting.customSlots,
+            [slot]: updatedMap,
+          },
+        },
+      };
+    });
+  };
+
+  const handleEraseKeyColor = (keyId: string) => {
+    updateActiveProfile((profile) => {
+      const slot = profile.lighting.customSlot || 1;
+      const updatedMap = {
+        ...(profile.lighting.customSlots?.[slot] || profile.lighting.perKeyColors),
+      };
+      delete updatedMap[keyId];
       return {
         ...profile,
         lighting: {
@@ -360,19 +640,11 @@ export default function App() {
     showToast(`Макрос «${macro.name}» привязан к клавише.`);
   };
 
-  const handleSaveToMemory = () => {
-    setHasUnsavedChanges(false);
-    showToast(
-      webHid.connected
-        ? `Профиль «${activeProfile.name}» записан во флеш-память KD1b.`
-        : `Профиль «${activeProfile.name}» сохранён в конфигурации студии.`
-    );
-  };
-
   const handleCreateProfile = () => {
     const newProfile: KeyboardProfile = {
       ...JSON.parse(JSON.stringify(activeProfile)),
       id: `profile-${Date.now()}`,
+      slotIndex: (profiles.length % 4) as 0 | 1 | 2 | 3,
       name: `Профиль ${profiles.length + 1}`,
       updatedAt: new Date().toISOString(),
     };
@@ -411,12 +683,13 @@ export default function App() {
         showToast('Неверный формат файла профиля KD1b.');
         return;
       }
-      const imported: KeyboardProfile = {
+      const imported: KeyboardProfile = normalizeProfile({
         ...parsed.profile,
         id: `profile-${Date.now()}`,
+        slotIndex: (profiles.length % 4) as 0 | 1 | 2 | 3,
         name: `${parsed.profile.name || 'Импорт'} (копия)`,
         updatedAt: new Date().toISOString(),
-      };
+      });
       setProfiles((prev) => [...prev, imported]);
       setActiveProfileId(imported.id);
       if (Array.isArray(parsed.macros)) {
@@ -432,26 +705,76 @@ export default function App() {
     }
   };
 
-  const handleFactoryReset = () => {
+  const handleFactoryReset = async () => {
+    await webHid.sendHidCommand(buildFactoryResetPacket());
+    setFlashWriteCount((c) => c + 1);
     setProfiles(INITIAL_PROFILES);
     setActiveProfileId(INITIAL_PROFILES[0].id);
     setMacros(INITIAL_MACROS);
     setHasUnsavedChanges(false);
-    showToast('Восстановлены заводские настройки Dark Project KD1b.');
+    showToast('Выполнен аппаратный сброс контроллера (0x08 0x09).');
+  };
+
+  const handlePingTelemetry = async () => {
+    await webHid.sendHidCommand(buildTelemetryQuery());
+    showToast(`Получена телеметрия MCU: ${webHid.chipFirmware}, пакет ${webHid.packetSize} байт.`);
+  };
+
+  const handleSendRgbFrameSample = async () => {
+    const buf = buildPlanarMatrixBuffer(
+      KD1B_KEYS,
+      activeProfile.lighting,
+      performance.now(),
+      pressedKeys,
+      lastPressedAt,
+      ripples,
+      audioBands
+    );
+    await webHid.sendHidCommand(buildPlanarRgbFramePacket(buf));
+    showToast('Отправлен 378-байтный планарный RGB-кадр (R+G+B).');
+  };
+
+  const handleSaveAutoRule = (rule: AutoSwitchRule) => {
+    setAutoRules((prev) => {
+      const exists = prev.some((r) => r.id === rule.id);
+      if (exists) return prev.map((r) => (r.id === rule.id ? rule : r));
+      return [...prev, rule];
+    });
+  };
+
+  const handleDeleteAutoRule = (id: string) => {
+    setAutoRules((prev) => prev.filter((r) => r.id !== id));
+  };
+
+  const handleSimulateProcessSwitch = (processName: string) => {
+    const lower = processName.trim().toLowerCase();
+    const matched = autoRules.find(
+      (r) => r.enabled && lower.includes(r.processMatch.toLowerCase())
+    );
+    if (!matched) {
+      showToast(`Для процесса «${processName}» нет активного правила.`);
+      return;
+    }
+    const targetProf = profiles.find((p) => p.id === matched.profileId);
+    if (targetProf) {
+      handleSelectProfile(targetProf);
+      showToast(
+        `Обнаружен процесс «${matched.appName}» → активирован ${targetProf.name}`
+      );
+    }
   };
 
   const navItems: { id: WorkspaceSection; label: string; icon: React.ReactNode }[] = [
     { id: 'keymap', label: 'Клавиши', icon: <Keyboard className="w-4 h-4" /> },
     { id: 'lighting', label: 'Подсветка', icon: <Sun className="w-4 h-4" /> },
     { id: 'macros', label: 'Макросы', icon: <Zap className="w-4 h-4" /> },
-    { id: 'firmware', label: 'Прошивка', icon: <Cpu className="w-4 h-4" /> },
+    { id: 'firmware', label: 'Диагностика и ПО', icon: <Cpu className="w-4 h-4" /> },
   ];
 
   const switchMeta = SWITCH_CATALOG[activeProfile.hardware.switchType];
 
   return (
     <div className="min-h-screen flex flex-col bg-[#0B0C0F] text-[#F1F3F7]">
-      {/* Strict 3-Zone Top Bar */}
       <header className="h-16 px-6 border-b border-[#1E222D] bg-[#0E1015] flex items-center justify-between gap-8 shrink-0">
         <a
           href="#top"
@@ -491,6 +814,7 @@ export default function App() {
           <button
             type="button"
             onClick={handleSaveToMemory}
+            title="Горячая клавиша: Ctrl + S"
             className={`px-4 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-2 ${
               hasUnsavedChanges
                 ? 'bg-[#E11D48] hover:bg-[#BE123C] text-white'
@@ -505,15 +829,14 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Workspace */}
       <div className="flex-1 flex flex-col xl:flex-row">
         <aside className="w-full xl:w-[250px] shrink-0 border-b xl:border-b-0 xl:border-r border-[#1E222D] bg-[#0E1015] p-5 flex flex-col justify-between gap-6">
           <div className="space-y-6">
             <div className="pb-5 border-b border-[#1E222D]">
               <div className="flex items-center justify-between mb-1">
-                <span className="text-xs text-[#9AA3B2]">Устройство</span>
+                <span className="text-xs text-[#9AA3B2]">iONE Turing</span>
                 <span className="font-mono text-[11px] text-[#687182]">
-                  v{installedFw}
+                  {webHid.chipFirmware}
                 </span>
               </div>
               <p className="text-sm font-semibold text-[#F1F3F7] truncate">
@@ -542,7 +865,7 @@ export default function App() {
                   >
                     <Usb className="w-3.5 h-3.5 text-[#9AA3B2]" />
                     <span>
-                      {webHid.connecting ? 'Поиск USB...' : 'Подключить по WebHID'}
+                      {webHid.connecting ? 'Поиск 195D:2061...' : 'Подключить по WebHID'}
                     </span>
                   </button>
                 )}
@@ -558,7 +881,7 @@ export default function App() {
             <div>
               <div className="flex items-center justify-between mb-3">
                 <span className="text-xs font-medium text-[#9AA3B2]">
-                  Профили памяти
+                  Бортовая память (Ctrl+1..4)
                 </span>
                 <button
                   type="button"
@@ -571,12 +894,12 @@ export default function App() {
               </div>
 
               <div className="space-y-1.5">
-                {profiles.map((prof) => {
+                {profiles.map((prof, idx) => {
                   const isCurrent = prof.id === activeProfile.id;
                   return (
                     <div
                       key={prof.id}
-                      onClick={() => setActiveProfileId(prof.id)}
+                      onClick={() => handleSelectProfile(prof)}
                       className={`group flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs transition-colors cursor-pointer ${
                         isCurrent
                           ? 'bg-[#171A23] border-[#E11D48] text-white'
@@ -584,7 +907,10 @@ export default function App() {
                       }`}
                     >
                       <div className="min-w-0">
-                        <div className="font-medium truncate">{prof.name}</div>
+                        <div className="font-medium truncate">
+                          {idx < 4 ? `M${idx + 1} · ` : ''}
+                          {prof.name}
+                        </div>
                         <div className="text-[11px] text-[#687182] truncate">
                           {prof.lighting.mode === 'off'
                             ? 'Без подсветки'
@@ -615,7 +941,7 @@ export default function App() {
 
           <div className="pt-4 border-t border-[#1E222D] space-y-2 text-xs text-[#687182]">
             <div className="flex items-center justify-between">
-              <span>Профиль:</span>
+              <span>Название:</span>
               <input
                 type="text"
                 value={activeProfile.name}
@@ -627,10 +953,8 @@ export default function App() {
               />
             </div>
             <div className="flex items-center justify-between">
-              <span>Комбинации Fn:</span>
-              <span className="font-mono text-[#9AA3B2]">
-                {Object.keys(activeProfile.layers.fn || {}).length}
-              </span>
+              <span>Записей флеш:</span>
+              <span className="font-mono text-[#9AA3B2]">{flashWriteCount}</span>
             </div>
             <button
               type="button"
@@ -638,7 +962,7 @@ export default function App() {
               className="w-full mt-2 flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-md bg-[#13161E] hover:bg-[#191D28] text-[#9AA3B2] hover:text-white transition-colors cursor-pointer"
             >
               <Sliders className="w-3.5 h-3.5" />
-              <span>Инструкция и прошивка</span>
+              <span>USB-диагностика</span>
             </button>
           </div>
         </aside>
@@ -650,19 +974,31 @@ export default function App() {
             onChangeLayer={setActiveLayer}
             selectedKeyId={selectedKeyId}
             onSelectKey={setSelectedKeyId}
+            onResetKey={handleResetKey}
             layerBindings={activeProfile.layers}
             lighting={activeProfile.lighting}
             hardware={activeProfile.hardware}
+            onToggleGameModeLock={handleToggleGameModeLock}
             pressedKeys={pressedKeys}
             lastPressedAt={lastPressedAt}
             ripples={ripples}
             onTriggerVirtualPress={triggerVirtualPress}
             keyTesterEnabled={keyTesterEnabled}
             onToggleKeyTester={() => setKeyTesterEnabled((v) => !v)}
+            heatmapEnabled={heatmapEnabled}
+            onToggleHeatmap={() => setHeatmapEnabled((v) => !v)}
             testedKeys={testedKeys}
-            onResetTestedKeys={() => setTestedKeys(new Set())}
+            pressCounts={pressCounts}
+            kpm={kpm}
+            onResetTestedKeys={() => {
+              setTestedKeys(new Set());
+              setPressCounts({});
+              setRecentKeyTimestamps([]);
+            }}
             paintBrushMode={paintBrushMode}
             onPaintKey={handlePaintKey}
+            onEraseKeyColor={handleEraseKeyColor}
+            audioBands={audioBands}
           />
 
           {activeSection === 'keymap' && (
@@ -674,6 +1010,7 @@ export default function App() {
               onAssignAction={handleAssignAction}
               onResetKey={handleResetKey}
               onResetLayer={handleResetLayer}
+              onCopyFromBase={handleCopyLayerFromBase}
             />
           )}
 
@@ -687,6 +1024,8 @@ export default function App() {
               onTogglePaintBrushMode={setPaintBrushMode}
               onPaintGroup={handlePaintGroup}
               onClearPerKey={handleClearPerKey}
+              micActive={micActive}
+              onToggleMic={handleToggleMic}
             />
           )}
 
@@ -704,15 +1043,22 @@ export default function App() {
             <FirmwarePanel
               hardware={activeProfile.hardware}
               onChangeHardware={handleChangeHardware}
-              firmware={KD1B_FIRMWARE}
-              installedVersion={installedFw}
-              onFirmwareUpdated={(v) => {
-                setInstalledFw(v);
-                showToast(`Прошивка успешно обновлена до версии v${v}.`);
-              }}
+              chipFirmware={webHid.chipFirmware}
+              packetSize={webHid.packetSize}
+              connected={webHid.connected}
+              flashWriteCount={flashWriteCount}
+              packetLogs={webHid.packetLogs}
+              onPingTelemetry={handlePingTelemetry}
+              onSendRgbFrameSample={handleSendRgbFrameSample}
+              onClearLogs={webHid.clearLogs}
               onExportProfile={handleExportProfile}
               onImportProfile={handleImportProfile}
               onFactoryReset={handleFactoryReset}
+              profiles={profiles}
+              autoRules={autoRules}
+              onSaveAutoRule={handleSaveAutoRule}
+              onDeleteAutoRule={handleDeleteAutoRule}
+              onSimulateProcessSwitch={handleSimulateProcessSwitch}
             />
           )}
         </main>

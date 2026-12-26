@@ -24,27 +24,44 @@ export interface KD1BKeyDef {
   x: number;
   y: number;
   w: number;
-  h?: number; // For 2u vertical Numpad + and Numpad Enter
+  h?: number;
   label: string;
   subLabel?: string;
   ruLabel?: string;
   browserCode: string;
+  hidUsage: number;
+  matrixIndices: number[]; // Exact hardware indices in MATRIX_LED_CODE (126 cells)
   defaultFn?: KeyAction;
   group: 'alpha' | 'num' | 'mod' | 'nav' | 'accent' | 'fkey' | 'numpad';
 }
 
 export type RgbEffectMode =
   | 'wave'
-  | 'breathing'
-  | 'static'
+  | 'prism_flow'
+  | 'aurora'
+  | 'vortex'
+  | 'plasma'
+  | 'kaleidoscope'
+  | 'audio'
+  | 'fire'
+  | 'comet'
+  | 'tetris'
+  | 'heartbeat'
   | 'reactive'
   | 'ripple'
-  | 'aurora'
-  | 'rain'
-  | 'spectrum'
+  | 'matrix'
+  | 'starlight'
+  | 'cyberpunk'
+  | 'breathing'
   | 'radar'
+  | 'rain'
+  | 'helix'
+  | 'spectrum'
+  | 'static'
   | 'custom'
   | 'off';
+
+export type ReactiveOverlayMode = 'none' | 'flash' | 'ripple' | 'crosshair';
 
 export type RgbDirection = 'ltr' | 'rtl' | 'ttb' | 'btt';
 
@@ -52,6 +69,7 @@ export interface LightingConfig {
   mode: RgbEffectMode;
   primaryColor: string;
   secondaryColor: string;
+  paletteColors: string[]; // 2..6 gradient stops
   brightness: number; // 0 - 100
   speed: number; // 10 - 100
   paused: boolean; // Fn + F7 Stop/Play effect
@@ -61,6 +79,9 @@ export interface LightingConfig {
   customSlots: Record<1 | 2 | 3, Record<string, string>>;
   sideLedEnabled: boolean;
   sleepMinutes: 0 | 1 | 5 | 15 | 30;
+  reactiveOverlay: ReactiveOverlayMode;
+  reactiveColor: string;
+  reactiveDecayMs: number;
 }
 
 export type MacroStepType = 'keydown' | 'keyup' | 'delay' | 'mouse';
@@ -102,13 +123,24 @@ export interface HardwareSettings {
   winKeyLocked: boolean;
   nkroEnabled: boolean;
   swapCapsFn: boolean;
+  socdEnabled: boolean;
+  gameModeLockedKeys: string[];
   gamingDisableAltTab: boolean;
   gamingDisableAltF4: boolean;
   showRuLegends: boolean;
 }
 
+export interface AutoSwitchRule {
+  id: string;
+  appName: string;
+  processMatch: string;
+  profileId: string;
+  enabled: boolean;
+}
+
 export interface KeyboardProfile {
   id: string;
+  slotIndex: 0 | 1 | 2 | 3;
   name: string;
   layers: Record<LayerId, Record<string, KeyAction>>;
   lighting: LightingConfig;
@@ -116,13 +148,15 @@ export interface KeyboardProfile {
   updatedAt: string;
 }
 
-export interface FirmwareInfo {
-  currentVersion: string;
-  latestVersion: string;
-  bootloaderVersion: string;
-  mcuName: string;
-  releaseDate: string;
-  changelog: string[];
+export interface HidPacketLog {
+  id: string;
+  timestamp: string;
+  opcode: string;
+  commandName: string;
+  byteCount: number;
+  chunks: number;
+  hexPreview: string;
+  transport: 'webhid' | 'studio';
 }
 
 export interface ActiveRipple {
