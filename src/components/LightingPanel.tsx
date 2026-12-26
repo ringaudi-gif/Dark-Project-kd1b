@@ -8,12 +8,14 @@ import {
   Pause,
   Play,
   Plus,
+  Search,
   Sparkles,
   Sun,
 } from 'lucide-react';
 import { KEY_GROUPS } from '../data/kd1bLayout';
 import { COLOR_SWATCHES, MULTI_COLOR_SCHEMES } from '../data/presets';
 import {
+  ColorSchemeCategory,
   LightingConfig,
   ReactiveOverlayMode,
   RgbDirection,
@@ -38,7 +40,7 @@ const EFFECTS: { id: RgbEffectMode; label: string; desc: string; palette: string
   {
     id: 'prism_flow',
     label: 'Призма-градиент',
-    desc: 'Поток 2–6 цветов',
+    desc: 'Поток 2–14 цветов',
     palette: ['#EF4444', '#F97316', '#EAB308', '#10B981', '#3B82F6', '#A855F7'],
   },
   {
@@ -175,7 +177,11 @@ const EFFECTS: { id: RgbEffectMode; label: string; desc: string; palette: string
   },
 ];
 
-const EXTRA_STOP_POOL = ['#06B6D4', '#8B5CF6', '#10B981', '#F59E0B', '#EC4899', '#3B82F6'];
+const EXTRA_STOP_POOL = [
+  '#06B6D4', '#8B5CF6', '#10B981', '#F59E0B', '#EC4899', '#3B82F6',
+  '#F43F5E', '#14B8A6', '#A855F7', '#F97316', '#EAB308', '#00FF66',
+  '#00F0FF', '#FF007F', '#6366F1', '#D946EF',
+];
 
 function isLightHex(hex: string): boolean {
   const clean = hex.replace('#', '');
@@ -200,7 +206,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
 }) => {
   const palette =
     Array.isArray(lighting.paletteColors) && lighting.paletteColors.length >= 2
-      ? lighting.paletteColors.slice(0, 6).map((c) => c.toUpperCase())
+      ? lighting.paletteColors.slice(0, 14).map((c) => c.toUpperCase())
       : [
           (lighting.primaryColor || '#E11D48').toUpperCase(),
           (lighting.secondaryColor || '#F97316').toUpperCase(),
@@ -215,8 +221,28 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
     setHexDraft(activeStopColor);
   }, [activeStopColor, safeStopIdx]);
 
+  const [schemeCategory, setSchemeCategory] = useState<'all' | ColorSchemeCategory>('all');
+  const [schemeSearch, setSchemeSearch] = useState('');
+
+  const filteredSchemes = MULTI_COLOR_SCHEMES.filter((scheme) => {
+    const matchesCat = schemeCategory === 'all' || scheme.category === schemeCategory;
+    const q = schemeSearch.trim().toLowerCase();
+    if (!q) return matchesCat;
+    const matchesName = scheme.name.toLowerCase().includes(q);
+    const matchesOrigin = scheme.origin ? scheme.origin.toLowerCase().includes(q) : false;
+    return matchesCat && (matchesName || matchesOrigin);
+  });
+
+  const categoryCounts = React.useMemo(() => {
+    const counts: Record<string, number> = { all: MULTI_COLOR_SCHEMES.length };
+    for (const s of MULTI_COLOR_SCHEMES) {
+      counts[s.category] = (counts[s.category] || 0) + 1;
+    }
+    return counts;
+  }, []);
+
   const emitPalette = (nextPal: string[]) => {
-    const clean = nextPal.slice(0, 6).map((c) => c.toUpperCase());
+    const clean = nextPal.slice(0, 14).map((c) => c.toUpperCase());
     onChangeLighting({
       paletteColors: clean,
       primaryColor: clean[0],
@@ -231,7 +257,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
   };
 
   const handleAddStop = () => {
-    if (palette.length >= 6) return;
+    if (palette.length >= 14) return;
     const nextCol = EXTRA_STOP_POOL.find((c) => !palette.includes(c)) || '#38BDF8';
     const next = [...palette, nextCol];
     setActiveStopIdx(next.length - 1);
@@ -308,11 +334,16 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
     { id: 'btt', label: 'Снизу ↑ Вверх' },
   ];
 
-  const reactiveOverlays: { id: ReactiveOverlayMode; label: string }[] = [
-    { id: 'none', label: 'Нет' },
-    { id: 'flash', label: 'Вспышка' },
-    { id: 'ripple', label: 'Волна' },
-    { id: 'crosshair', label: 'Прицел' },
+  const reactiveOverlays: { id: ReactiveOverlayMode; label: string; hint: string }[] = [
+    { id: 'none', label: 'Нет', hint: 'Отключить оверлей' },
+    { id: 'flash', label: 'Вспышка', hint: 'Вспышка нажатой клавиши' },
+    { id: 'ripple', label: 'Волна', hint: 'Расходящееся кольцо' },
+    { id: 'crosshair', label: 'Прицел', hint: 'Строка и столбец нажатия' },
+    { id: 'shockwave', label: 'Ударная волна', hint: 'Быстрый импульс + эхо' },
+    { id: 'heatmap_pulse', label: 'Тепловой след', hint: 'Накопление свечения вокруг нажатий' },
+    { id: 'spark_burst', label: 'Разлёт искр', hint: 'Мерцающие искры вокруг клавиши' },
+    { id: 'row_wave', label: 'Бегущая строка', hint: 'Два луча вдоль ряда клавиши' },
+    { id: 'starburst', label: 'Звезда X', hint: 'Диагональные лучи крест-накрест' },
   ];
 
   return (
@@ -326,7 +357,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                 24 режима подсветки (Prism + Multi-Gradient)
               </h2>
               <p className="text-xs text-[#9AA3B2] mt-0.5">
-                Поддержка 2–6 цветных градиентов · Потоковый RGB-движок 60 FPS
+                Поддержка 2–14 цветных градиентов · Потоковый RGB-движок 60 FPS
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -406,14 +437,15 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
-            <div className="sm:col-span-6 grid grid-cols-4 gap-1.5">
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-1.5">
               {reactiveOverlays.map((ov) => (
                 <button
                   key={ov.id}
                   type="button"
+                  title={ov.hint}
                   onClick={() => onChangeLighting({ reactiveOverlay: ov.id })}
-                  className={`py-2 px-2 text-xs rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`py-2 px-2 text-xs rounded-lg border transition-colors whitespace-nowrap truncate cursor-pointer ${
                     (lighting.reactiveOverlay || 'none') === ov.id
                       ? 'bg-[#E11D48] border-[#E11D48] text-white'
                       : 'bg-[#0B0C0F] border-[#232732] text-[#CBD5E1] hover:border-[#475569]'
@@ -424,39 +456,44 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
               ))}
             </div>
 
-            <div className="sm:col-span-3 flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#0B0C0F] border border-[#232732]">
-              <input
-                type="color"
-                value={lighting.reactiveColor || '#FFFFFF'}
-                onChange={(e) =>
-                  onChangeLighting({ reactiveColor: e.target.value.toUpperCase() })
-                }
-                aria-label="Цвет реактивного слоя"
-                className="w-5 h-5 rounded bg-transparent border border-[#2D3240] cursor-pointer shrink-0"
-              />
-              <span className="font-mono tabular-nums text-xs text-[#CBD5E1] uppercase">
-                {lighting.reactiveColor || '#FFFFFF'}
-              </span>
-            </div>
-
-            <div className="sm:col-span-3">
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-[#9AA3B2]">Шлейф</span>
-                <span className="font-mono tabular-nums text-[#F1F3F7]">
-                  {lighting.reactiveDecayMs || 550} мс
-                </span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center pt-1">
+              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#0B0C0F] border border-[#232732]">
+                <span className="text-xs text-[#9AA3B2]">Цвет вспышки</span>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={lighting.reactiveColor || '#FFFFFF'}
+                    onChange={(e) =>
+                      onChangeLighting({ reactiveColor: e.target.value.toUpperCase() })
+                    }
+                    aria-label="Цвет реактивного слоя"
+                    className="w-5 h-5 rounded bg-transparent border border-[#2D3240] cursor-pointer shrink-0"
+                  />
+                  <span className="font-mono tabular-nums text-xs text-[#CBD5E1] uppercase">
+                    {lighting.reactiveColor || '#FFFFFF'}
+                  </span>
+                </div>
               </div>
-              <input
-                type="range"
-                min={150}
-                max={1500}
-                step={50}
-                value={lighting.reactiveDecayMs || 550}
-                onChange={(e) =>
-                  onChangeLighting({ reactiveDecayMs: Number(e.target.value) })
-                }
-                className="w-full studio-slider"
-              />
+
+              <div>
+                <div className="flex justify-between text-[11px] mb-1">
+                  <span className="text-[#9AA3B2]">Шлейф эффекта</span>
+                  <span className="font-mono tabular-nums text-[#F1F3F7]">
+                    {lighting.reactiveDecayMs || 550} мс
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={150}
+                  max={1500}
+                  step={50}
+                  value={lighting.reactiveDecayMs || 550}
+                  onChange={(e) =>
+                    onChangeLighting({ reactiveDecayMs: Number(e.target.value) })
+                  }
+                  className="w-full studio-slider"
+                />
+              </div>
             </div>
           </div>
         </div>
@@ -509,19 +546,19 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
           </div>
         </div>
 
-        {/* 2-6 Gradient Stop Editor or Custom Per-Key Slots */}
+        {/* 2-14 Gradient Stop Editor or Custom Per-Key Slots */}
         {lighting.mode !== 'custom' && lighting.mode !== 'off' && (
           <div className="space-y-4 pt-1">
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs text-[#9AA3B2] tabular-nums">
-                  Активные цвета градиента ({palette.length}/6)
+                  Активные цвета градиента ({palette.length}/14)
                 </span>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={handleAddStop}
-                    disabled={palette.length >= 6}
+                    disabled={palette.length >= 14}
                     className="flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md bg-[#0B0C0F] border border-[#232732] text-[#CBD5E1] hover:border-[#475569] disabled:opacity-40 whitespace-nowrap cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
@@ -547,10 +584,15 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                 </div>
               </div>
 
-              {/* Stop Buttons #1..#6 */}
+              {/* Stop Buttons #1..#14 */}
               <div
                 className="grid gap-1.5"
-                style={{ gridTemplateColumns: `repeat(${palette.length}, minmax(0, 1fr))` }}
+                style={{
+                  gridTemplateColumns:
+                    palette.length > 7
+                      ? `repeat(${Math.ceil(palette.length / 2)}, minmax(0, 1fr))`
+                      : `repeat(${palette.length}, minmax(0, 1fr))`,
+                }}
               >
                 {palette.map((col, idx) => {
                   const isAct = idx === safeStopIdx;
@@ -627,15 +669,71 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
               </div>
             </div>
 
-            {/* 12 Multi-color gradient schemes (2-6 stops) */}
-            <div>
-              <p className="text-[11px] text-[#687182] mb-2">
-                Готовые многоцветные схемы (2–6 цветов)
-              </p>
-              <div className="grid grid-cols-3 gap-1.5">
-                {MULTI_COLOR_SCHEMES.map((scheme) => {
+            {/* 42 Multi-color gradient schemes with categories & search */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-[11px] text-[#687182]">
+                <span className="font-medium text-[#9AA3B2]">
+                  Готовые цветовые схемы ({filteredSchemes.length} из {MULTI_COLOR_SCHEMES.length})
+                </span>
+                <span>2–14 оттенков · клик для загрузки</span>
+              </div>
+
+              {/* Search Bar & Category Filters */}
+              <div className="space-y-1.5">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[#687182]" />
+                  <input
+                    type="text"
+                    value={schemeSearch}
+                    onChange={(e) => setSchemeSearch(e.target.value)}
+                    placeholder="Поиск палитры (напр. Razer, GMK, Synth, Неон)..."
+                    className="w-full pl-8 pr-7 py-1.5 text-xs bg-[#0B0C0F] border border-[#232732] rounded-lg text-[#F1F3F7] placeholder-[#687182] focus:outline-none focus:border-[#E11D48]"
+                  />
+                  {schemeSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setSchemeSearch('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-[#687182] hover:text-white"
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                  {(
+                    [
+                      { id: 'all', label: 'Все' },
+                      { id: 'brands', label: 'Бренды' },
+                      { id: 'gmk', label: 'GMK' },
+                      { id: 'neon', label: 'Неон' },
+                      { id: 'nature', label: 'Стихии' },
+                    ] as const
+                  ).map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setSchemeCategory(cat.id)}
+                      className={`px-2 py-1 text-[10px] font-medium rounded-md border whitespace-nowrap cursor-pointer transition-colors ${
+                        schemeCategory === cat.id
+                          ? 'bg-[#1D2432] border-[#3B82F6] text-white'
+                          : 'bg-[#0B0C0F] border-[#232732] text-[#9AA3B2] hover:text-white'
+                      }`}
+                    >
+                      {cat.label} ({categoryCounts[cat.id] || 0})
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Schemes Grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-[200px] overflow-y-auto pr-1">
+                {filteredSchemes.map((scheme) => {
                   const gradStops = scheme.colors
-                    .map((c, ci) => `${c} ${Math.round((ci / Math.max(1, scheme.colors.length - 1)) * 100)}%`)
+                    .map(
+                      (c, ci) =>
+                        `${c} ${Math.round((ci / Math.max(1, scheme.colors.length - 1)) * 100)}%`
+                    )
                     .join(', ');
                   return (
                     <button
@@ -645,10 +743,22 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                         setActiveStopIdx(0);
                         emitPalette(scheme.colors);
                       }}
-                      title={`${scheme.name} (${scheme.colors.length} цв.)`}
-                      className="relative overflow-hidden px-2 pt-1.5 pb-2 rounded-lg bg-[#0B0C0F] border border-[#232732] hover:border-[#475569] text-[11px] text-[#CBD5E1] transition-colors cursor-pointer text-left"
+                      title={`${scheme.name} (${scheme.colors.length} цв.) — ${scheme.origin || ''}`}
+                      className="relative overflow-hidden px-2 pt-1.5 pb-2.5 rounded-lg bg-[#0B0C0F] border border-[#232732] hover:border-[#475569] text-left transition-colors cursor-pointer group"
                     >
-                      <span className="block truncate">{scheme.name}</span>
+                      <div className="flex items-baseline justify-between gap-1">
+                        <span className="text-[11px] font-medium text-[#F1F3F7] truncate group-hover:text-white">
+                          {scheme.name}
+                        </span>
+                        <span className="text-[9px] font-mono tabular-nums text-[#687182] shrink-0">
+                          {scheme.colors.length}цв
+                        </span>
+                      </div>
+                      {scheme.origin && (
+                        <span className="block text-[9px] text-[#687182] truncate mt-0.5">
+                          {scheme.origin}
+                        </span>
+                      )}
                       <span
                         className="absolute left-0 right-0 bottom-0 h-[3px]"
                         style={{ background: `linear-gradient(90deg, ${gradStops})` }}
@@ -656,6 +766,11 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
                     </button>
                   );
                 })}
+                {filteredSchemes.length === 0 && (
+                  <div className="col-span-3 py-6 text-center text-xs text-[#687182]">
+                    Ни одной цветовой схемы не найдено по запросу «{schemeSearch}»
+                  </div>
+                )}
               </div>
             </div>
           </div>

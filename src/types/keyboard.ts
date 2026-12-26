@@ -1,4 +1,4 @@
-export type WorkspaceSection = 'keymap' | 'lighting' | 'macros' | 'firmware';
+export type WorkspaceSection = 'keymap' | 'lighting' | 'macros' | 'presets' | 'firmware';
 
 export type LayerId = 'base' | 'fn' | 'gaming';
 
@@ -61,7 +61,16 @@ export type RgbEffectMode =
   | 'custom'
   | 'off';
 
-export type ReactiveOverlayMode = 'none' | 'flash' | 'ripple' | 'crosshair';
+export type ReactiveOverlayMode =
+  | 'none'
+  | 'flash'
+  | 'ripple'
+  | 'crosshair'
+  | 'shockwave'
+  | 'heatmap_pulse'
+  | 'spark_burst'
+  | 'row_wave'
+  | 'starburst';
 
 export type RgbDirection = 'ltr' | 'rtl' | 'ttb' | 'btt';
 
@@ -69,7 +78,7 @@ export interface LightingConfig {
   mode: RgbEffectMode;
   primaryColor: string;
   secondaryColor: string;
-  paletteColors: string[]; // 2..6 gradient stops
+  paletteColors: string[]; // 2..14 gradient stops
   brightness: number; // 0 - 100
   speed: number; // 10 - 100
   paused: boolean; // Fn + F7 Stop/Play effect
@@ -164,4 +173,25 @@ export interface ActiveRipple {
   originX: number;
   originY: number;
   startedAt: number;
+}
+
+export type ColorSchemeCategory = 'brands' | 'gmk' | 'neon' | 'nature';
+
+export interface ColorSchemeDef {
+  name: string;
+  colors: string[];
+  category: ColorSchemeCategory;
+  origin?: string;
+}
+
+export interface AppPresetSlot {
+  id: string;
+  slotNumber: number;
+  name: string;
+  selectedApps: string[];
+  autoLoadOnApp: boolean;
+  lighting: LightingConfig;
+  layers: Record<LayerId, Record<string, KeyAction>>;
+  hardware: HardwareSettings;
+  savedAt: string;
 }

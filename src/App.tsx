@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bookmark,
   Check,
   Cpu,
   Keyboard,
   Plus,
+  Save,
   Sliders,
   Sun,
   Trash2,
@@ -15,8 +17,10 @@ import { KeyboardCanvas } from './components/KeyboardCanvas';
 import { KeymapPanel } from './components/KeymapPanel';
 import { LightingPanel } from './components/LightingPanel';
 import { MacrosPanel } from './components/MacrosPanel';
+import { PresetsPanel } from './components/PresetsPanel';
 import { KD1B_KEYS, SWITCH_CATALOG } from './data/kd1bLayout';
 import {
+  INITIAL_APP_PRESETS,
   INITIAL_AUTO_SWITCH_RULES,
   INITIAL_MACROS,
   INITIAL_PROFILES,
@@ -24,6 +28,7 @@ import {
 import { useWebHid } from './hooks/useWebHid';
 import {
   ActiveRipple,
+  AppPresetSlot,
   AutoSwitchRule,
   HardwareSettings,
   KD1BKeyDef,
@@ -46,11 +51,13 @@ import {
 import { buildPlanarMatrixBuffer } from './utils/rgbEngine';
 
 const STORAGE_KEYS = {
-  profiles: 'dp_kd1b_104_profiles_v5',
-  activeProfileId: 'dp_kd1b_104_active_profile_v5',
+  profiles: 'dp_kd1b_104_profiles_v7',
+  activeProfileId: 'dp_kd1b_104_active_profile_v7',
   macros: 'dp_kd1b_104_macros_v5',
   flashCount: 'dp_kd1b_104_flash_count_v5',
   autoRules: 'dp_kd1b_104_auto_rules_v5',
+  appPresets: 'dp_kd1b_104_app_presets_v7',
+  activePresetId: 'dp_kd1b_104_active_preset_v7',
 };
 
 function loadJson<T>(key: string, fallback: T): T {
@@ -66,7 +73,7 @@ function loadJson<T>(key: string, fallback: T): T {
 function normalizeProfile(profile: KeyboardProfile): KeyboardProfile {
   const palette =
     Array.isArray(profile.lighting?.paletteColors) && profile.lighting.paletteColors.length >= 2
-      ? profile.lighting.paletteColors.slice(0, 6)
+      ? profile.lighting.paletteColors.slice(0, 14)
       : [
           profile.lighting?.primaryColor || '#E11D48',
           profile.lighting?.secondaryColor || '#F97316',
@@ -116,6 +123,15 @@ export default function App() {
       STORAGE_KEYS.autoRules,
       loadJson('dp_kd1b_104_auto_rules_v4', INITIAL_AUTO_SWITCH_RULES)
     )
+  );
+  const [appPresets, setAppPresets] = useState<AppPresetSlot[]>(() => {
+    const loaded = loadJson<AppPresetSlot[]>(STORAGE_KEYS.appPresets, INITIAL_APP_PRESETS);
+    return Array.isArray(loaded) && loaded.length === INITIAL_APP_PRESETS.length
+      ? loaded
+      : INITIAL_APP_PRESETS;
+  });
+  const [activePresetId, setActivePresetId] = useState<string | null>(() =>
+    loadJson<string | null>(STORAGE_KEYS.activePresetId, null)
   );
 
   // Interactive Keyboard & Heatmap States
@@ -175,10 +191,12 @@ export default function App() {
       localStorage.setItem(STORAGE_KEYS.macros, JSON.stringify(macros));
       localStorage.setItem(STORAGE_KEYS.flashCount, JSON.stringify(flashWriteCount));
       localStorage.setItem(STORAGE_KEYS.autoRules, JSON.stringify(autoRules));
+      localStorage.setItem(STORAGE_KEYS.appPresets, JSON.stringify(appPresets));
+      localStorage.setItem(STORAGE_KEYS.activePresetId, JSON.stringify(activePresetId));
     } catch {
       // Ignore storage quota errors
     }
-  }, [profiles, activeProfileId, macros, flashWriteCount, autoRules]);
+  }, [profiles, activeProfileId, macros, flashWriteCount, autoRules, appPresets, activePresetId]);
 
   const stopMic = useCallback(() => {
     if (audioRafRef.current !== null) cancelAnimationFrame(audioRafRef.current);
@@ -252,7 +270,7 @@ export default function App() {
     const now = performance.now();
     setLastPressedAt((prev) => ({ ...prev, [key.id]: now }));
     setRipples((prev) => [
-      ...prev.filter((r) => now - r.startedAt < 1500),
+      ...prev.filter((r) => now - r.startedAt < 3200),
       {
         id: now + Math.random(),
         originX: key.x + key.w / 2,
@@ -764,10 +782,122 @@ export default function App() {
     }
   };
 
+  const handleSaveToAppPreset = (presetId: string) => {
+    const nowIso = new Date().toISOString();
+    let savedName = '';
+    setAppPresets((prev) =>
+      prev.map((slot) => {
+        if (slot.id !== presetId) return slot;
+        savedName = slot.name;
+        return {
+          ...slot,
+          lighting: JSON.parse(JSON.stringify(activeProfile.lighting)),
+          layers: JSON.parse(JSON.stringify(activeProfile.layers)),
+          hardware: JSON.parse(JSON.stringify(activeProfile.hardware)),
+          savedAt: nowIso,
+        };
+      })
+    );
+    setActivePresetId(presetId);
+    showToast(`Текущая конфигурация сохранена в «${savedName || 'пресет'}».`);
+  };
+
+  const handleLoadAppPreset = useCallback(
+    (presetId: string) => {
+      const target = appPresets.find((s) => s.id === presetId);
+      if (!target) return;
+      updateActiveProfile((prof) =>
+        normalizeProfile({
+          ...prof,
+          lighting: JSON.parse(JSON.stringify(target.lighting)),
+          layers: JSON.parse(JSON.stringify(target.layers)),
+          hardware: JSON.parse(JSON.stringify(target.hardware)),
+        })
+      );
+      setActivePresetId(presetId);
+      showToast(`Загружен «${target.name}».`);
+    },
+    [appPresets, showToast, updateActiveProfile]
+  );
+
+  const handleUpdatePresetMeta = (
+    presetId: string,
+    patch: Partial<Pick<AppPresetSlot, 'name' | 'selectedApps' | 'autoLoadOnApp'>>
+  ) => {
+    setAppPresets((prev) =>
+      prev.map((slot) => (slot.id === presetId ? { ...slot, ...patch } : slot))
+    );
+  };
+
+  const handleResetPresetSlot = (slotNumber: number) => {
+    const def = INITIAL_APP_PRESETS.find((s) => s.slotNumber === slotNumber);
+    if (!def) return;
+    setAppPresets((prev) =>
+      prev.map((slot) =>
+        slot.slotNumber === slotNumber ? JSON.parse(JSON.stringify(def)) : slot
+      )
+    );
+    showToast(`Слот P${slotNumber} сброшен к заводским настройкам.`);
+  };
+
+  const handleExportAppPresets = () => {
+    const payload = JSON.stringify({ appPresets }, null, 2);
+    const blob = new Blob([payload], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `dark-project-kd1b-app-presets-${appPresets.length}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`Все ${appPresets.length} пресетов приложений экспортированы в JSON.`);
+  };
+
+  const handleImportAppPresets = (jsonText: string) => {
+    try {
+      const parsed = JSON.parse(jsonText);
+      const list = parsed?.appPresets;
+      if (!Array.isArray(list) || list.length === 0) {
+        showToast('Неверный формат файла пресетов.');
+        return;
+      }
+      const next = INITIAL_APP_PRESETS.map((def, idx) => {
+        const inc =
+          list[idx] || list.find((item: any) => item?.slotNumber === def.slotNumber);
+        if (!inc?.lighting || !inc?.layers || !inc?.hardware) return def;
+        return {
+          ...def,
+          ...inc,
+          id: def.id,
+          slotNumber: def.slotNumber,
+        };
+      });
+      setAppPresets(next);
+      showToast(`${next.length} пресетов приложений успешно импортированы.`);
+    } catch {
+      showToast('Не удалось прочитать JSON-файл пресетов.');
+    }
+  };
+
+  const handleLaunchAppTrigger = (appName: string) => {
+    const lower = appName.trim().toLowerCase();
+    const matched = appPresets.find(
+      (slot) =>
+        slot.autoLoadOnApp &&
+        slot.selectedApps.some((a) => a.toLowerCase() === lower)
+    );
+    if (!matched) {
+      showToast(`Для «${appName}» отключена автозагрузка в этом слоте.`);
+      return;
+    }
+    handleLoadAppPreset(matched.id);
+    showToast(`Запуск «${appName}» → загружен «${matched.name}»`);
+  };
+
   const navItems: { id: WorkspaceSection; label: string; icon: React.ReactNode }[] = [
     { id: 'keymap', label: 'Клавиши', icon: <Keyboard className="w-4 h-4" /> },
     { id: 'lighting', label: 'Подсветка', icon: <Sun className="w-4 h-4" /> },
     { id: 'macros', label: 'Макросы', icon: <Zap className="w-4 h-4" /> },
+    { id: 'presets', label: 'Пресеты', icon: <Bookmark className="w-4 h-4" /> },
     { id: 'firmware', label: 'Диагностика и ПО', icon: <Cpu className="w-4 h-4" /> },
   ];
 
@@ -937,6 +1067,62 @@ export default function App() {
                 })}
               </div>
             </div>
+
+            <div className="pt-4 border-t border-[#1E222D]">
+              <div className="flex items-center justify-between mb-2.5">
+                <span className="text-xs font-medium text-[#9AA3B2]">
+                  Пресеты (P1–P{appPresets.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveSection('presets')}
+                  className="text-[11px] text-[#9AA3B2] hover:text-white transition-colors cursor-pointer"
+                >
+                  Все ({appPresets.length}) →
+                </button>
+              </div>
+              <div className="space-y-1 max-h-[220px] overflow-y-auto pr-0.5">
+                {appPresets.map((slot) => {
+                  const isAct = activePresetId === slot.id;
+                  return (
+                    <div
+                      key={slot.id}
+                      className={`flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-md border text-[11px] transition-colors ${
+                        isAct
+                          ? 'bg-[#171A23] border-[#E11D48] text-white'
+                          : 'bg-[#0B0C0F] border-[#1E222D] text-[#9AA3B2] hover:border-[#2C3140]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleLoadAppPreset(slot.id)}
+                        title={`Загрузить: ${slot.name}${
+                          slot.selectedApps.length
+                            ? ` (${slot.selectedApps.join(', ')})`
+                            : ''
+                        }`}
+                        className="min-w-0 flex-1 text-left truncate cursor-pointer hover:text-white"
+                      >
+                        <span className="font-mono text-[#E11D48] mr-1.5">
+                          P{slot.slotNumber}
+                        </span>
+                        <span className="truncate">
+                          {slot.name.replace(/^Пресет \d+\s*·\s*/, '')}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSaveToAppPreset(slot.id)}
+                        title={`Сохранить текущие настройки в P${slot.slotNumber}`}
+                        className="p-1 text-[#687182] hover:text-white transition-colors shrink-0 cursor-pointer"
+                      >
+                        <Save className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           </div>
 
           <div className="pt-4 border-t border-[#1E222D] space-y-2 text-xs text-[#687182]">
@@ -1036,6 +1222,20 @@ export default function App() {
               onSaveMacro={handleSaveMacro}
               onDeleteMacro={handleDeleteMacro}
               onBindMacroToSelectedKey={handleBindMacroToSelectedKey}
+            />
+          )}
+
+          {activeSection === 'presets' && (
+            <PresetsPanel
+              presets={appPresets}
+              activePresetId={activePresetId}
+              onSaveToPreset={handleSaveToAppPreset}
+              onLoadPreset={handleLoadAppPreset}
+              onUpdatePresetMeta={handleUpdatePresetMeta}
+              onResetPresetSlot={handleResetPresetSlot}
+              onExportPresets={handleExportAppPresets}
+              onImportPresets={handleImportAppPresets}
+              onLaunchAppTrigger={handleLaunchAppTrigger}
             />
           )}
 

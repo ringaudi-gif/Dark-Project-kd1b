@@ -111,7 +111,7 @@ export function computeKeyRgb(
   const rawPalette = lighting.paletteColors;
   const palette: RgbTuple[] =
     Array.isArray(rawPalette) && rawPalette.length >= 2
-      ? rawPalette.slice(0, 6).map(hexToRgb)
+      ? rawPalette.slice(0, 14).map(hexToRgb)
       : [hexToRgb(lighting.primaryColor), hexToRgb(lighting.secondaryColor)];
   const reversedPalette = [...palette].reverse();
 
@@ -447,6 +447,87 @@ export function computeKeyRgb(
         const sameCol = Math.abs(cx - rip.originX) < 0.75;
         if (sameRow || sameCol) {
           const hit = (sameRow && sameCol ? 1 : 0.78) * fade;
+          if (hit > reactFactor) reactFactor = hit;
+        }
+      }
+      if (pressedKeys.has(key.id)) reactFactor = 1;
+    } else if (overlay === 'shockwave') {
+      const durationSec = decayMs / 1000 + 0.55;
+      for (const rip of ripples) {
+        const age = (timeMs - rip.startedAt) / 1000;
+        if (age < 0 || age > durationSec) continue;
+        const progress = age / durationSec;
+        const radius = age * 22.5;
+        const dist = Math.hypot(cx - rip.originX, cy - rip.originY);
+        const primaryWave = Math.max(0, 1 - Math.abs(dist - radius) / 2.3);
+        const echoWave = Math.max(0, 1 - Math.abs(dist - radius * 0.56) / 1.55) * 0.72;
+        const strength = Math.max(primaryWave, echoWave) * (1 - progress * progress);
+        if (strength > reactFactor) reactFactor = strength;
+      }
+      if (pressedKeys.has(key.id)) reactFactor = 1;
+    } else if (overlay === 'heatmap_pulse') {
+      const windowMs = decayMs * 2.4;
+      let heat = 0;
+      for (const rip of ripples) {
+        const elapsed = timeMs - rip.startedAt;
+        if (elapsed < 0 || elapsed > windowMs) continue;
+        const dist = Math.hypot(cx - rip.originX, (cy - rip.originY) * 1.15);
+        if (dist < 2.35) {
+          const falloff = 1 - dist / 2.35;
+          const timeFade = 1 - elapsed / windowMs;
+          heat += falloff * timeFade * 0.72;
+        }
+      }
+      reactFactor = Math.min(1, heat);
+      if (pressedKeys.has(key.id)) reactFactor = 1;
+    } else if (overlay === 'spark_burst') {
+      const durationSec = decayMs / 1000 + 0.35;
+      for (const rip of ripples) {
+        const age = (timeMs - rip.startedAt) / 1000;
+        if (age < 0 || age > durationSec) continue;
+        const dist = Math.hypot(cx - rip.originX, cy - rip.originY);
+        const hash = (((Math.sin(cx * 19.7 + cy * 37.3 + (rip.id % 131)) * 43758.5453) % 1) + 1) % 1;
+        const progress = age / durationSec;
+        if (dist < 0.75) {
+          reactFactor = Math.max(reactFactor, 1 - progress);
+        } else if (dist < 6.8 && hash > 0.48) {
+          const target = age * (8.5 + hash * 8);
+          const spark = Math.max(0, 1 - Math.abs(dist - target) / 1.45);
+          const flicker = 0.55 + 0.45 * Math.sin(age * 36 + hash * 15);
+          const hit = spark * flicker * (1 - progress);
+          if (hit > reactFactor) reactFactor = hit;
+        }
+      }
+      if (pressedKeys.has(key.id)) reactFactor = 1;
+    } else if (overlay === 'row_wave') {
+      for (const rip of ripples) {
+        const elapsed = timeMs - rip.startedAt;
+        if (elapsed < 0 || elapsed > decayMs) continue;
+        if (Math.abs(cy - rip.originY) < 0.75) {
+          const progress = elapsed / decayMs;
+          const travel = progress * 19;
+          const dx = Math.abs(cx - rip.originX);
+          const beam = Math.max(0, 1 - Math.abs(dx - travel) / 2.2) * (1 - progress * 0.85);
+          const core = dx < 0.75 ? (1 - progress) * 0.9 : 0;
+          const hit = Math.max(beam, core);
+          if (hit > reactFactor) reactFactor = hit;
+        }
+      }
+      if (pressedKeys.has(key.id)) reactFactor = 1;
+    } else if (overlay === 'starburst') {
+      for (const rip of ripples) {
+        const elapsed = timeMs - rip.startedAt;
+        if (elapsed < 0 || elapsed > decayMs) continue;
+        const progress = elapsed / decayMs;
+        const dx = Math.abs(cx - rip.originX);
+        const dy = Math.abs(cy - rip.originY) * 1.1;
+        const diagDist = Math.abs(dx - dy);
+        const reach = progress * 16 + 1.4;
+        const dist = Math.hypot(dx, dy);
+        if (diagDist < 0.9 && dist <= reach) {
+          const lineFade = 1 - diagDist / 0.9;
+          const radialFade = Math.max(0, 1 - Math.abs(dist - reach * 0.7) / 4.8);
+          const hit = lineFade * Math.max(0.35, radialFade) * (1 - progress);
           if (hit > reactFactor) reactFactor = hit;
         }
       }
